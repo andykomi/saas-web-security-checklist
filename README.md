@@ -1,10 +1,10 @@
 # SaaS Web Security Checklist
 
-Практический чек-лист безопасности самописного SaaS-сайта на стеке
+Практический чек-лист безопасности и надёжности самописного SaaS-сайта на стеке
 Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 
-Проект — прикладной **baseline веб-безопасности**, а не часть каркаса ГОСТ и не
-юридическая консультация.
+Проект — прикладной **baseline веб-безопасности и надёжности**, а не часть каркаса
+ГОСТ и не юридическая консультация. Версия чек-листа: 1.1.0 (2026-12-30).
 
 > **Оговорки.** Чек-лист не заменяет оценку соответствия и не подтверждает
 > сертификацию по ГОСТ Р 56939-2024 (п. 4.4). Внешний скан проверяет только периметр
@@ -17,18 +17,34 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 
 | Файл | Назначение |
 |---|---|
-| [`CHECKLIST.md`](CHECKLIST.md) | Чек-лист: 19 разделов от модели угроз до связи с ГОСТ Р 56939-2024 |
+| [`CHECKLIST.md`](CHECKLIST.md) | Чек-лист: 23 раздела от модели угроз и надёжности до международных рамок и связи с ГОСТ Р 56939-2024 |
+| [`REFERENCES.md`](REFERENCES.md) | Международные источники: OWASP, NIST, CIS, ISO/IEC 27001, PCI DSS, GDPR/CCPA, Google SRE, SLSA и др. |
 | [`templates/EXTERNAL-SCAN-RECORD.md`](templates/EXTERNAL-SCAN-RECORD.md) | Шаблон фиксации внешнего скана периметра |
 | [`templates/FINDINGS-REGISTER.md`](templates/FINDINGS-REGISTER.md) | Реестр находок и принятых рисков |
 | [`templates/NEGATIVE-TESTS.md`](templates/NEGATIVE-TESTS.md) | Шаблон покрытия обязательных негативных тестов (раздел 17) |
+| [`templates/INCIDENT-RUNBOOK.md`](templates/INCIDENT-RUNBOOK.md) | Runbook реагирования на инциденты, уведомлений и postmortem |
+| [`templates/RELIABILITY-REVIEW.md`](templates/RELIABILITY-REVIEW.md) | Обзор надёжности: SLI/SLO, отказы, бэкапы, RTO/RPO, учения |
 | [`SECURITY.md`](SECURITY.md) | Как сообщить о проблеме в чек-листе или шаблонах |
 | [`LICENSE`](LICENSE), [`LICENSE-TEXT`](LICENSE-TEXT) | Apache-2.0 для шаблонов и материалов; CC BY 4.0 для текста |
 | [`NOTICE`](NOTICE) | Атрибуция и оговорки |
 
-Основа чек-листа: OWASP ASVS 5.0 (уровни L1–L2), OWASP Top 10, OWASP Cheat Sheet
-Series, OWASP WSTG, CWE Top 25; SaaS-специфика — мультитенантность, платежи, вебхуки,
-квоты и лимиты; эксплуатация — DNS и почта, TLS/nginx, внешний скан периметра,
-правовые ориентиры РФ.
+Основа чек-листа — международный опыт:
+
+- **OWASP**: ASVS 5.0 (L1–L2), Top 10, API Security Top 10, Cheat Sheet Series,
+  WSTG, SAMM, Top 10 for LLM Applications; CWE Top 25;
+- **NIST**: CSF 2.0, SP 800-53 Rev. 5, SP 800-63B, SP 800-207 (Zero Trust),
+  SP 800-218 (SSDF), SP 800-61 Rev. 3 (инциденты), SP 800-34 (непрерывность),
+  SP 800-57 (ключи), AI RMF;
+- **CIS**: Controls v8.1 и CIS Benchmarks; **ISO/IEC**: 27001/27002, 27017/27018,
+  27701, 22301; **PCI DSS v4.0.1** — при приёме платежей;
+- **приватность**: GDPR, ePrivacy, CCPA/CPRA, COPPA; **РФ** — правовые ориентиры
+  в разделе 13 (проверять с юристом);
+- **надёжность**: Google SRE (SLI/SLO, error budget, blameless postmortem),
+  NIST SP 800-34, ISO 22301, AWS/Azure Well-Architected Reliability;
+- **цепочка поставок**: NIST SSDF, SLSA, OpenSSF Scorecard, SBOM (CycloneDX/SPDX),
+  подпись артефактов (Sigstore), CVSS v4, EPSS, CISA KEV.
+
+Полный перечень ссылок и сопоставление с разделами — [`REFERENCES.md`](REFERENCES.md).
 
 ## Как пользоваться
 
@@ -44,6 +60,9 @@ Series, OWASP WSTG, CWE Top 25; SaaS-специфика — мультитена
    `EXTERNAL-SCAN-RECORD.md`.
 6. Пересматривайте чек-лист при изменении архитектуры, стека и законодательства,
    а также после каждого инцидента.
+7. До запуска заполните `RELIABILITY-REVIEW.md` (SLI/SLO, отказы, бэкапы, RTO/RPO)
+   и `INCIDENT-RUNBOOK.md` (роли, первые 60 минут, уведомления); по `REFERENCES.md`
+   выберите применимые международные рамки и зафиксируйте область.
 
 ## Что где хранить
 
@@ -77,9 +96,9 @@ pwsh -File "<путь-к-каркасу>\tools\bootstrap.ps1" -Project "<пут�
 
 - Шаблоны (`templates/`), служебные материалы и код (если появится) — Apache License 2.0,
   см. [`LICENSE`](LICENSE).
-- Текстовая документация (`CHECKLIST.md`, `README.md`, `SECURITY.md`, `NOTICE`) —
-  Creative Commons Attribution 4.0 International (CC BY 4.0), см. [`LICENSE-TEXT`](LICENSE-TEXT)
-  и [`NOTICE`](NOTICE).
+- Текстовая документация (`CHECKLIST.md`, `REFERENCES.md`, `README.md`, `SECURITY.md`,
+  `NOTICE`) — Creative Commons Attribution 4.0 International (CC BY 4.0),
+  см. [`LICENSE-TEXT`](LICENSE-TEXT) и [`NOTICE`](NOTICE).
 
 Атрибуция при переиспользовании: `SaaS Web Security Checklist, Andrey M. Tentyukov,
 https://github.com/andykomi/saas-web-security-checklist, CC BY 4.0` (для текста) или
