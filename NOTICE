@@ -1,0 +1,32 @@
+SaaS Web Security Checklist
+Copyright 2026 Andrey M. Tentyukov
+ORCID: https://orcid.org/0009-0000-5513-7969
+
+Owner and lead contributor: Andrey M. Tentyukov
+AI assistant tools were used for drafting documentation under human supervision;
+AI is not a contributor.
+
+Licensed under the Apache License, Version 2.0 (see LICENSE) for templates and
+repository materials; text documentation (CHECKLIST.md, README.md, SECURITY.md,
+NOTICE) is licensed under Creative Commons Attribution 4.0 International
+(CC BY 4.0) — see LICENSE-TEXT.
+
+Disclaimers:
+- This project is a practical web security baseline. It is not legal advice,
+  not an assessment of conformity and does not claim certification under
+  GOST R 56939-2024 (clause 4.4). Legal references in section 13 must be
+  verified with a qualified lawyer against the current legislation.
+- OWASP ASVS, OWASP Top 10, OWASP Cheat Sheet Series and OWASP WSTG are
+  publications of the OWASP Foundation. This project is not an official OWASP
+  publication and is not endorsed by OWASP.
+- GOST R 56939-2024 is a designation of a Russian national standard. This
+  project is not an official publication of the standard. For the secure
+  development process under GOST R 56939-2024 use the separate
+  GOST 56939 Secure SDLC Toolkit repository:
+  https://github.com/andykomi/gost-56939-secure-sdlc
+- Tools mentioned in the checklist (nginx, Flask, testssl.sh, nmap, Nikto,
+  nuclei, WhatWeb, sslyze and others) are third-party products; their names
+  are used for identification only.
+- Public repository contains no data of real sites: no domains, IP addresses,
+  scan results, secrets or personal data. Keep filled-in checklists and scan
+  records in the private repository of the corresponding site.

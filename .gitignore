@@ -1,0 +1,19 @@
+# Приватные материалы конкретных сайтов не коммитятся в публичный репозиторий
+reports/
+scans/
+private/
+*.private.md
+*.local.md
+
+# Секреты и локальное окружение
+.env
+.env.*
+*.key
+
+# Служебное
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.venv/
+__pycache__/
