@@ -298,6 +298,10 @@ progress {
 .finding dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.28rem 0.75rem; margin: 0.55rem 0 0; font-size: 0.88rem; }
 .finding dt { color: var(--muted); font-weight: 600; }
 .finding dd { margin: 0; overflow-wrap: anywhere; }
+.remediation { margin-top: 0.65rem; padding-top: 0.55rem; border-top: 1px dashed var(--border); font-size: 0.88rem; }
+.remediation-title { margin: 0 0 0.3rem; font-size: 0.9rem; }
+.remediation-list { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.3rem; }
+.remediation-list li { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .finding dl { grid-template-columns: 1fr; gap: 0.1rem; }
   .finding dd { margin-bottom: 0.4rem; }
@@ -312,7 +316,12 @@ progress {
 }
 .manual-list .manual-title { font-weight: 600; }
 .manual-list .manual-evidence { color: var(--muted); }
+.manual-list .manual-reason { font-weight: 600; margin-top: 0.25rem; }
 .manual-list .manual-rec { margin-top: 0.2rem; }
+.manual-list .manual-automation { margin-top: 0.35rem; }
+.manual-list .manual-automation-title { font-weight: 600; }
+.manual-list .manual-automation-list { margin: 0.2rem 0 0; padding-left: 1.3rem; display: grid; gap: 0.25rem; }
+.manual-list .manual-automation-list li { border: 0; border-radius: 0; padding: 0; overflow-wrap: anywhere; }
 
 details summary { cursor: pointer; display: flex; align-items: center; gap: 0.5rem; }
 .h2-like { font-size: 1.15rem; font-weight: 700; }

@@ -9,11 +9,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__
+from .automation import apply_automation
 from .checklist import Checklist
 from .checks_source import run_source_checks
 from .checks_web import public_target_url, run_web_checks, validate_target_url
 from .config import DEFAULT_TIMEOUT, MAX_TIMEOUT, MIN_TIMEOUT
 from .models import make_check, summarize
+from .remediation import apply_remediation
 from .web_policy import clean_value
 
 ProgressCallback = Callable[[int, str], None]
@@ -201,6 +203,11 @@ def run_audit(
                 recommendation="Пройти по пунктам раздела CHECKLIST.md вручную и сохранить доказательства.",
             )
         )
+
+    # Варианты исправления для замечаний/предупреждений и пояснения с
+    # вариантами автоматизации для ручных пунктов.
+    apply_remediation(checks)
+    apply_automation(checks)
 
     summary = summarize(checks, checklist)
     coverage = _coverage(checklist, checks)

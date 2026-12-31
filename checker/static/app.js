@@ -369,6 +369,21 @@
       addDefinition(dl, "Ссылка", check.reference);
     }
     article.appendChild(dl);
+    var remediation = Array.isArray(check.remediation) ? check.remediation : [];
+    if (remediation.length > 0) {
+      var remBox = el("div", "remediation");
+      remBox.appendChild(el("h4", "remediation-title", "Варианты исправления"));
+      var remList = el("ol", "remediation-list");
+      remediation.forEach(function (option) {
+        var li = el("li");
+        li.appendChild(el("strong", null, (option && option.title) || "Вариант"));
+        li.appendChild(document.createTextNode(". "));
+        li.appendChild(el("span", null, (option && option.how) || ""));
+        remList.appendChild(li);
+      });
+      remBox.appendChild(remList);
+      article.appendChild(remBox);
+    }
     return article;
   }
 
@@ -446,11 +461,29 @@
       if (check.item_text) {
         item.appendChild(el("div", "manual-evidence", "Пункт: " + check.item_text));
       }
+      if (check.manual_reason) {
+        item.appendChild(el("div", "manual-reason", "Почему вручную: " + check.manual_reason));
+      }
       if (check.evidence) {
         item.appendChild(el("div", "manual-evidence", check.evidence));
       }
       if (check.recommendation) {
-        item.appendChild(el("div", "manual-rec", "Что сделать: " + check.recommendation));
+        item.appendChild(el("div", "manual-rec", "Что сделать сейчас: " + check.recommendation));
+      }
+      var automation = Array.isArray(check.automation) ? check.automation : [];
+      if (automation.length > 0) {
+        var autoBox = el("div", "manual-automation");
+        autoBox.appendChild(el("div", "manual-automation-title", "Как автоматизировать:"));
+        var autoList = el("ol", "manual-automation-list");
+        automation.forEach(function (option) {
+          var li = el("li");
+          li.appendChild(el("strong", null, (option && option.title) || "Вариант"));
+          li.appendChild(document.createTextNode(". "));
+          li.appendChild(el("span", null, (option && option.how) || ""));
+          autoList.appendChild(li);
+        });
+        autoBox.appendChild(autoList);
+        item.appendChild(autoBox);
       }
       list.appendChild(item);
     });

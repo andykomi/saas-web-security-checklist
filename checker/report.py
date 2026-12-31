@@ -194,6 +194,15 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
                 out(f"- **Рекомендация:** {_clean(check.get('recommendation'))}")
             if check.get("reference"):
                 out(f"- **Ссылка:** {_clean(check.get('reference'))}")
+            remediation = check.get("remediation") or []
+            if remediation:
+                out("")
+                out("**Варианты исправления:**")
+                out("")
+                for index, option in enumerate(remediation, start=1):
+                    title = _clean(option.get("title", ""), limit=300)
+                    how = _clean(option.get("how", ""))
+                    out(f"{index}. **{title}.** {how}")
             out("")
 
     # --- Ошибки ---
@@ -219,6 +228,11 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
         out("Пунктов, требующих ручной проверки, нет.")
         out("")
     else:
+        out(
+            "Для каждого пункта ниже указано, почему проверка не выполнена автоматически, "
+            "что сделать сейчас и как автоматизировать эту проверку."
+        )
+        out("")
         for check in manual:
             item = ""
             if check.get("item_id"):
@@ -226,9 +240,28 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
             line = f"- {_code(check.get('id', ''))}{item} — {_clean(check.get('title', ''))}"
             if check.get("evidence"):
                 line += f": {_clean(check.get('evidence'))}"
-            if check.get("recommendation"):
-                line += f" **Что сделать:** {_clean(check.get('recommendation'))}"
             out(line)
+            if check.get("manual_reason"):
+                out(f"  - **Почему вручную:** {_clean(check.get('manual_reason'))}")
+            else:
+                out(
+                    "  - **Почему вручную:** автоматическая проверка не смогла достоверно оценить пункт "
+                    "по доступным данным."
+                )
+            if check.get("recommendation"):
+                out(f"  - **Что сделать сейчас:** {_clean(check.get('recommendation'))}")
+            automation = check.get("automation") or []
+            if automation:
+                out("  - **Как автоматизировать:**")
+                for index, option in enumerate(automation, start=1):
+                    title = _clean(option.get("title", ""), limit=300)
+                    how = _clean(option.get("how", ""))
+                    out(f"    {index}. **{title}.** {how}")
+            else:
+                out(
+                    "  - **Как автоматизировать:** оформить проверку как автотест или CI-правило и "
+                    "запускать в репозитории; для защищённых сценариев — на staging с тестовыми данными."
+                )
         out("")
 
     # --- Пройденные ---

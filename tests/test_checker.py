@@ -16,7 +16,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from checker import __version__
+from checker import automation as automation_mod
 from checker import checks_source, web_policy
+from checker import remediation as remediation_mod
 from checker.checklist import Checklist
 from checker.checks_source import run_source_checks
 from checker.checks_web import public_target_url, run_web_checks, validate_target_url
@@ -772,6 +774,144 @@ class TestWebChecksIntegration(unittest.TestCase):
 # ===========================================================================
 
 
+class TestRemediationAndAutomation(unittest.TestCase):
+    def test_knowledge_bases_are_well_formed(self):
+        self.assertGreater(len(remediation_mod.REMEDIATION), 30)
+        for check_id, options in remediation_mod.REMEDIATION.items():
+            with self.subTest(check_id=check_id):
+                self.assertGreaterEqual(len(options), 1)
+                for title, how in options:
+                    self.assertTrue(title.strip())
+                    self.assertTrue(how.strip())
+        self.assertGreater(len(automation_mod.AUTOMATION), 25)
+        for check_id, options in automation_mod.AUTOMATION.items():
+            with self.subTest(automation_id=check_id):
+                self.assertGreaterEqual(len(options), 1)
+                for title, how in options:
+                    self.assertTrue(title.strip())
+                    self.assertTrue(how.strip())
+
+    def test_remediation_fallback_for_unknown_id(self):
+        check = {
+            "id": "UNKNOWN-999",
+            "status": "fail",
+            "recommendation": "Сделать <что-то> & проверить",
+        }
+        options = remediation_mod.remediation_for(check)
+        self.assertGreaterEqual(len(options), 1)
+        self.assertEqual(options[0]["title"], "Выполнить рекомендацию проверки")
+        self.assertEqual(options[0]["how"], "Сделать <что-то> & проверить")
+        no_rec = remediation_mod.remediation_for({"id": "UNKNOWN-998", "status": "warn"})
+        self.assertGreaterEqual(len(no_rec), 1)
+        self.assertTrue(no_rec[0]["title"] and no_rec[0]["how"])
+
+    def test_apply_remediation_only_for_findings(self):
+        checks = [
+            {"id": "WEB-HDR-CSP-001", "status": "fail"},
+            {"id": "WEB-HDR-HSTS-001", "status": "warn"},
+            {"id": "WEB-HDR-XCTO-001", "status": "pass"},
+            {"id": "WEB-COOKIE-001", "status": "manual"},
+            {"id": "WEB-RUNTIME-001", "status": "error"},
+        ]
+        remediation_mod.apply_remediation(checks)
+        self.assertIn("remediation", checks[0])
+        self.assertIn("remediation", checks[1])
+        for check in checks[2:]:
+            self.assertNotIn("remediation", check)
+        for check in checks[:2]:
+            self.assertTrue(check["remediation"])
+            for option in check["remediation"]:
+                self.assertEqual(set(option), {"title", "how"})
+                self.assertTrue(option["title"] and option["how"])
+
+    def test_apply_automation_only_for_manual(self):
+        checks = [
+            {"id": "MANUAL-S02", "status": "manual"},
+            {"id": "DNS-DKIM-001", "status": "manual"},
+            {"id": "UNKNOWN-777", "status": "manual"},
+            {"id": "MANUAL-S01", "status": "pass"},
+        ]
+        automation_mod.apply_automation(checks)
+        for check in checks[:3]:
+            self.assertTrue(check["manual_reason"].strip())
+            self.assertGreaterEqual(len(check["automation"]), 1)
+            for option in check["automation"]:
+                self.assertEqual(set(option), {"title", "how"})
+                self.assertTrue(option["title"] and option["how"])
+        self.assertNotIn("automation", checks[3])
+        self.assertNotIn("manual_reason", checks[3])
+
+
+class TestEngineGuidance(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.checklist = Checklist.load()
+        cls.bad_server, cls.bad_url = start_site("bad", expose_sensitive=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bad_server.shutdown()
+        cls.bad_server.server_close()
+
+    def test_findings_have_remediation_and_manual_have_automation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(root, {"app.py": BAD_APP_PY, "static/app.js": BAD_JS})
+            result = run_audit(self.checklist, self.bad_url, source_dir=str(root), timeout=3.0)
+        findings = [c for c in result["checks"] if c["status"] in ("fail", "warn")]
+        manual = [c for c in result["checks"] if c["status"] == "manual"]
+        self.assertTrue(findings)
+        self.assertTrue(manual)
+        for check in findings:
+            with self.subTest(check_id=check["id"]):
+                self.assertTrue(check.get("remediation"))
+                for option in check["remediation"]:
+                    self.assertTrue(option["title"])
+                    self.assertTrue(option["how"])
+        for check in manual:
+            with self.subTest(manual_id=check["id"]):
+                self.assertTrue(check.get("manual_reason"))
+                self.assertTrue(check.get("automation"))
+        for check in result["checks"]:
+            if check["status"] not in ("fail", "warn"):
+                self.assertNotIn("remediation", check)
+            if check["status"] != "manual":
+                self.assertNotIn("automation", check)
+                self.assertNotIn("manual_reason", check)
+
+        md = build_markdown(result, report_id="20261231-000000-abcdef12")
+        self.assertIn("**Варианты исправления:**", md)
+        self.assertIn("**Почему вручную:**", md)
+        self.assertIn("**Как автоматизировать:**", md)
+        payload = json.loads(build_json(result))
+        for check in payload["checks"]:
+            if check["status"] in ("fail", "warn"):
+                self.assertIn("remediation", check)
+            if check["status"] == "manual":
+                self.assertIn("manual_reason", check)
+                self.assertIn("automation", check)
+
+    def test_empty_source_dir_manual_checks_have_automation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_audit(self.checklist, self.bad_url, source_dir=tmp, timeout=3.0)
+        manual = [c for c in result["checks"] if c["status"] == "manual"]
+        src_manual = [c for c in manual if c["id"].startswith("SRC-")]
+        self.assertTrue(src_manual)
+        for check in src_manual:
+            with self.subTest(check_id=check["id"]):
+                self.assertTrue(check.get("manual_reason"))
+                self.assertTrue(check.get("automation"))
+        manual_sections = [c for c in manual if c["id"].startswith("MANUAL-S")]
+        self.assertTrue(manual_sections)
+        for check in manual_sections:
+            with self.subTest(section_check=check["id"]):
+                self.assertTrue(check.get("manual_reason"))
+                self.assertTrue(check.get("automation"))
+
+
+# ===========================================================================
+
+
 class TestReport(unittest.TestCase):
     def _sample(self):
         return {
@@ -793,6 +933,10 @@ class TestReport(unittest.TestCase):
                     "status": "fail", "severity": "high", "automated": True,
                     "evidence": "Заголовок <img src=x onerror=alert(1)>\n## Fake heading | pipe",
                     "recommendation": "Включить CSP & проверить", "reference": "CHECKLIST.md",
+                    "remediation": [
+                        {"title": "Вариант <b>1</b> & проверить", "how": "Сделать <img src=x onerror=alert(1)>\n## Fake"},
+                        {"title": "Вариант 2", "how": "Простое действие"},
+                    ],
                 },
                 {
                     "id": "WEB-Y-001", "section": 11, "section_title": "Веб-сервер", "item_id": "S11-I01",
@@ -803,6 +947,10 @@ class TestReport(unittest.TestCase):
                     "id": "MANUAL-S01", "section": 1, "section_title": "Модель угроз", "item_id": None,
                     "item_text": None, "title": "Ручная проверка", "status": "manual", "severity": "info",
                     "automated": True, "evidence": "вручную", "recommendation": "проверить", "reference": "",
+                    "manual_reason": "Нужны <данные> и доступ",
+                    "automation": [
+                        {"title": "Тест <x>", "how": "Запускать pytest & CI\n## Fake"},
+                    ],
                 },
                 {
                     "id": "WEB-ERR-001", "section": 11, "section_title": "Веб-сервер", "item_id": None,
@@ -830,6 +978,14 @@ class TestReport(unittest.TestCase):
         self.assertIn("Включить CSP &amp; проверить", md)
         self.assertIn("CSP | unsafe-inline line2", md)
         self.assertIn("| Всего проверок | 4 |", md)
+        self.assertIn("**Варианты исправления:**", md)
+        self.assertIn("1. **Вариант &lt;b&gt;1&lt;/b&gt; &amp; проверить.**", md)
+        self.assertIn("2. **Вариант 2.** Простое действие", md)
+        self.assertIn("**Почему вручную:** Нужны &lt;данные&gt; и доступ", md)
+        self.assertIn("**Как автоматизировать:**", md)
+        self.assertIn("1. **Тест &lt;x&gt;.** Запускать pytest &amp; CI ## Fake", md)
+        self.assertNotIn("<b>", md)
+        self.assertNotIn("<данные>", md)
 
     def test_markdown_empty_sections(self):
         sample = self._sample()
@@ -845,6 +1001,9 @@ class TestReport(unittest.TestCase):
         self.assertEqual(payload["report_id"], "rid-123")
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(len(payload["checks"]), 4)
+        self.assertEqual(payload["checks"][0]["remediation"][0]["title"], "Вариант <b>1</b> & проверить")
+        self.assertEqual(payload["checks"][2]["manual_reason"], "Нужны <данные> и доступ")
+        self.assertTrue(payload["checks"][2]["automation"])
 
 
 # ===========================================================================
@@ -1138,6 +1297,16 @@ class TestWebApp(unittest.TestCase):
         payload = json.loads(js.get_data(as_text=True))
         self.assertEqual(payload["report_id"], audit_id)
         self.assertEqual(payload["schema_version"], 1)
+        result_checks = meta["result"]["checks"]
+        findings = [c for c in result_checks if c["status"] in ("fail", "warn")]
+        manual = [c for c in result_checks if c["status"] == "manual"]
+        self.assertTrue(findings)
+        self.assertTrue(manual)
+        self.assertTrue(all(c.get("remediation") for c in findings))
+        self.assertTrue(all(c.get("manual_reason") and c.get("automation") for c in manual))
+        self.assertIn("**Варианты исправления:**", md_text)
+        self.assertIn("**Почему вручную:**", md_text)
+        self.assertIn("**Как автоматизировать:**", md_text)
 
     def test_active_requires_authorization(self):
         response = self._post_audit({"url": self.good_url, "active": True, "authorized": False, "timeout": 3})
