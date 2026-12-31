@@ -32,6 +32,11 @@ def _clean(value: Any, *, table: bool = False, limit: int = 2000) -> str:
         .replace("<", "&lt;")
         .replace(">", "&gt;")
     )
+    # Экранируем Markdown-разметку, чтобы из заголовков/доказательств нельзя было
+    # инъецировать ссылки, выделение или код.
+    text = text.replace("\\", "\\\\")
+    for char in ("`", "*", "_", "[", "]"):
+        text = text.replace(char, "\\" + char)
     if table:
         text = text.replace("|", "\\|")
     if len(text) > limit:
@@ -108,6 +113,11 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
             "- **Исходники:** просканировано файлов "
             f"{_clean(source.get('files_scanned', 0))} из {_clean(source.get('files_total', 0))}"
             + (f" (байт: {_clean(source.get('bytes_scanned', 0))})" if source.get("files_scanned") else "")
+            + (
+                " (достигнут лимит файлов: обход дерева остановлен, часть файлов не проверена)"
+                if source.get("walk_truncated")
+                else ""
+            )
         )
     else:
         out("- **Исходники:** не переданы (проверялся только внешний периметр)")

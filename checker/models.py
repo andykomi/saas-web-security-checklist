@@ -37,6 +37,7 @@ def make_check(
     evidence: str = "",
     recommendation: str = "",
     item_hint: str | None = None,
+    item_id: str | None = None,
     reference: str = "",
 ) -> dict[str, Any]:
     if status not in STATUSES:
@@ -45,7 +46,10 @@ def make_check(
         raise ValueError(f"unknown severity: {severity}")
 
     sec = checklist.get_section(section)
-    item = checklist.find_item(section, item_hint) if item_hint else None
+    if item_id:
+        item = checklist.get_item(item_id)
+    else:
+        item = checklist.find_item(section, item_hint) if item_hint else None
     return {
         "id": check_id,
         "section": section,

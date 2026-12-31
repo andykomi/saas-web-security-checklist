@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 import os
 import re
+import stat
+import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -521,6 +523,24 @@ def _generic_secret_hit(line: str) -> bool:
     return False
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """Симлинк или Windows junction/reparse point — за пределы каталога не выходим."""
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if is_junction is not None:
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            return True
+    try:
+        attrs = getattr(path.lstat(), "st_file_attributes", 0)
+    except OSError:
+        return True
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
 def _walk_files(root: Path) -> tuple[list[Path], bool]:
     files: list[Path] = []
     truncated = False
@@ -530,13 +550,13 @@ def _walk_files(root: Path) -> tuple[list[Path], bool]:
         for dname in sorted(dirnames):
             if dname.lower() in SKIP_DIRS:
                 continue
-            if (current / dname).is_symlink():
+            if _is_link_or_junction(current / dname):
                 continue
             kept.append(dname)
         dirnames[:] = kept
         for fname in sorted(filenames):
             path = current / fname
-            if path.is_symlink() or not path.is_file():
+            if _is_link_or_junction(path) or not path.is_file():
                 continue
             if len(files) >= MAX_SOURCE_FILES:
                 truncated = True
@@ -545,6 +565,46 @@ def _walk_files(root: Path) -> tuple[list[Path], bool]:
         if truncated:
             break
     return files, truncated
+
+
+def validate_source_dir(source_dir: str | Path) -> Path:
+    """Проверяет каталог исходников, не обращаясь к сетевым (UNC) путям."""
+    raw = str(source_dir).strip()
+    if not raw:
+        raise ValueError("Каталог исходников не указан")
+    if len(raw) > 1024:
+        raise ValueError("Путь к исходникам слишком длинный")
+    if raw.startswith(("\\\\", "//")):
+        raise ValueError("Сетевые (UNC) пути к исходникам не поддерживаются")
+    path = Path(raw).expanduser()
+    if not path.exists() or not path.is_dir():
+        raise ValueError("Каталог исходников не найден или не является каталогом")
+    return path.resolve()
+
+
+_URL_IN_REQUIREMENT_RE = re.compile(r"(?:git\+)?[A-Za-z][A-Za-z0-9+.\-]*://\S+")
+
+
+def _safe_requirement_url(line: str, limit: int = 40) -> str:
+    """URL зависимости без учётных данных (user:pass@), query и fragment."""
+    match = _URL_IN_REQUIREMENT_RE.search(line)
+    raw = match.group(0) if match else line
+    is_git = raw.startswith("git+")
+    candidate = raw[4:] if is_git else raw
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+        port = parsed.port
+    except ValueError:
+        return "URL"
+    host = parsed.hostname or ""
+    if not host:
+        return "URL"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port else host
+    prefix = "git+" if is_git else ""
+    safe = f"{prefix}{parsed.scheme}://{netloc}{parsed.path}"
+    return safe[:limit]
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -577,10 +637,7 @@ def run_source_checks(
     progress: Callable[[int], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Проверяет каталог исходников и возвращает (checks, meta)."""
-    root = Path(source_dir).expanduser()
-    if not root.exists() or not root.is_dir():
-        raise ValueError("Каталог исходников не найден или не является каталогом")
-    root = root.resolve()
+    root = validate_source_dir(source_dir)
 
     all_files, walk_truncated = _walk_files(root)
     rel_files = {_rel(p, root) for p in all_files}
@@ -1004,7 +1061,7 @@ def run_source_checks(
                 if not line or line.startswith(("-", "--")):
                     continue
                 if "://" in line or line.startswith(("git+", "http")):
-                    unpinned.append(line.split("@", 1)[0][:40])
+                    unpinned.append(_safe_requirement_url(line))
                     checked_reqs += 1
                     continue
                 requirement = line.split(";", 1)[0].strip()

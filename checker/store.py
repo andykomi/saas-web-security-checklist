@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-AUDIT_ID_RE = re.compile(r"^[0-9a-z-]{8,40}$")
+AUDIT_ID_RE = re.compile(r"^[0-9a-z-]{8,40}\Z")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS audits (

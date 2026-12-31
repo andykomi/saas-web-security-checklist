@@ -11,7 +11,7 @@ from typing import Any, Callable
 from . import __version__
 from .automation import apply_automation
 from .checklist import Checklist
-from .checks_source import run_source_checks
+from .checks_source import run_source_checks, validate_source_dir
 from .checks_web import public_target_url, run_web_checks, validate_target_url
 from .config import DEFAULT_TIMEOUT, MAX_TIMEOUT, MIN_TIMEOUT
 from .models import make_check, summarize
@@ -113,10 +113,7 @@ def run_audit(
 
     source_path: Path | None = None
     if source_dir is not None and str(source_dir).strip():
-        source_path = Path(str(source_dir).strip()).expanduser()
-        if not source_path.exists() or not source_path.is_dir():
-            raise ValueError("Каталог исходников не найден или не является каталогом")
-        source_path = source_path.resolve()
+        source_path = validate_source_dir(source_dir)
 
     started = time.monotonic()
 
@@ -138,9 +135,8 @@ def run_audit(
             active_checks=active_checks,
             progress=lambda n: report(min(58, 5 + n // 2), "Веб-проверки и DNS"),
         )
-    except ValueError:
-        raise
     except Exception as exc:  # noqa: BLE001 - отчёт должен остаться пригодным
+        # Вход уже провалидирован выше; внутренние ошибки не должны ронять аудит.
         web_checks = [
             make_check(
                 checklist=checklist,
@@ -165,8 +161,6 @@ def run_audit(
                 source_path,
                 progress=lambda n: report(min(94, 60 + n), "Анализ исходников"),
             )
-        except ValueError:
-            raise
         except Exception as exc:  # noqa: BLE001
             source_checks = [
                 make_check(

@@ -124,20 +124,9 @@ def _intersects_broad(sources: set[str]) -> set[str]:
     return found
 
 
-def analyze_csp_headers(headers: Headers) -> dict[str, Any]:
-    """Разбирает Content-Security-Policy (и Report-Only) по директивам.
-
-    Возвращает major/minor замечания, ограниченность frame-ancestors и флаги наличия.
-    """
-    enforcing_raw = _all(headers, "content-security-policy")
-    report_raw = _all(headers, "content-security-policy-report-only")
-    enforcing = [p.strip() for v in enforcing_raw for p in v.split(",") if p.strip()]
-    report_only = [p.strip() for v in report_raw for p in v.split(",") if p.strip()]
-
+def _analyze_single_csp(policy: str) -> dict[str, Any]:
+    """Разбирает одну политику CSP (заголовок может содержать несколько через запятую)."""
     result: dict[str, Any] = {
-        "enforcing": bool(enforcing),
-        "report_only": bool(report_only),
-        "policies": len(enforcing),
         "major": [],
         "minor": [],
         "notes": [],
@@ -145,19 +134,7 @@ def analyze_csp_headers(headers: Headers) -> dict[str, Any]:
         "frame_ancestors_restricted": False,
         "directives": [],
     }
-    if not enforcing:
-        if report_only:
-            result["notes"].append("есть только Content-Security-Policy-Report-Only")
-        return result
-
-    merged: dict[str, list[str]] = {}
-    duplicates: list[str] = []
-    for policy in enforcing:
-        parsed, dups = _parse_csp_policy(policy)
-        duplicates.extend(dups)
-        for name, tokens in parsed.items():
-            if name not in merged:
-                merged[name] = tokens
+    merged, duplicates = _parse_csp_policy(policy)
     result["directives"] = sorted(merged)
 
     if not merged:
@@ -277,6 +254,58 @@ def analyze_csp_headers(headers: Headers) -> dict[str, Any]:
         result["notes"].append("default-src 'none'")
     if merged.get("upgrade-insecure-requests"):
         result["notes"].append("upgrade-insecure-requests")
+    return result
+
+
+def analyze_csp_headers(headers: Headers) -> dict[str, Any]:
+    """Разбирает Content-Security-Policy (и Report-Only) по директивам.
+
+    Возвращает major/minor замечания, ограниченность frame-ancestors и флаги наличия.
+    Несколько политик браузер применяет одновременно, поэтому каждая разбирается
+    отдельно, а ограничения объединяются.
+    """
+    enforcing_raw = _all(headers, "content-security-policy")
+    report_raw = _all(headers, "content-security-policy-report-only")
+    enforcing = [p.strip() for v in enforcing_raw for p in v.split(",") if p.strip()]
+    report_only = [p.strip() for v in report_raw for p in v.split(",") if p.strip()]
+
+    result: dict[str, Any] = {
+        "enforcing": bool(enforcing),
+        "report_only": bool(report_only),
+        "policies": len(enforcing),
+        "major": [],
+        "minor": [],
+        "notes": [],
+        "frame_ancestors": None,
+        "frame_ancestors_restricted": False,
+        "directives": [],
+    }
+    if not enforcing:
+        if report_only:
+            result["notes"].append("есть только Content-Security-Policy-Report-Only")
+        return result
+
+    analyses = [_analyze_single_csp(policy) for policy in enforcing]
+    if len(analyses) == 1:
+        result.update(analyses[0])
+        return result
+
+    for key in ("major", "minor", "notes"):
+        combined: list[str] = []
+        for item in analyses:
+            for message in item[key]:
+                if message not in combined:
+                    combined.append(message)
+        result[key] = combined
+    result["directives"] = sorted(
+        {d for item in analyses for d in item.get("directives", [])}
+    )
+    # Встраивание запрещено, только если каждая политика его ограничивает.
+    result["frame_ancestors_restricted"] = all(
+        bool(item.get("frame_ancestors_restricted")) for item in analyses
+    )
+    if result["frame_ancestors_restricted"]:
+        result["frame_ancestors"] = analyses[0].get("frame_ancestors")
     return result
 
 

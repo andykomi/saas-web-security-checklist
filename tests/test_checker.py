@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -13,17 +14,37 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlsplit
 
 from checker import __version__
 from checker import automation as automation_mod
-from checker import checks_source, web_policy
+from checker import checks_source, checks_web, web_policy
 from checker import remediation as remediation_mod
 from checker.checklist import Checklist
-from checker.checks_source import run_source_checks
-from checker.checks_web import public_target_url, run_web_checks, validate_target_url
+from checker.checks_source import (
+    _is_link_or_junction,
+    _safe_requirement_url,
+    run_source_checks,
+    validate_source_dir,
+)
+from checker.checks_web import (
+    _blocked_ip,
+    _caa_has_issue,
+    _check_legacy_tls,
+    _check_robots,
+    _check_sensitive_paths,
+    _domain_variants,
+    _organizational_domain,
+    _redirect_check,
+    fetch_url,
+    public_target_url,
+    run_web_checks,
+    validate_target_url,
+)
 from checker.config import MAX_PENDING_JOBS
 from checker.engine import run_audit
+from checker.models import make_check
 from checker.report import build_json, build_markdown
 from checker.store import AuditStore, new_audit_id
 from checker.web import create_app
@@ -78,6 +99,10 @@ class SiteHandler(BaseHTTPRequestHandler):
         if path == "/robots.txt":
             if mode == "bad":
                 self._send(200, b"User-agent: *\nDisallow: /admin\nDisallow: /api/\n", content_type="text/plain")
+            elif mode == "robots500":
+                self._send(500, b"Internal error", content_type="text/plain")
+            elif mode == "robotshtml":
+                self._send(200, b"<!doctype html><html><body>SPA fallback</body></html>")
             else:
                 self._send(404, b"not found", content_type="text/plain")
             return
@@ -93,7 +118,9 @@ class SiteHandler(BaseHTTPRequestHandler):
                 self._send(200, body, content_type="text/plain; charset=utf-8")
             return
         if path == "/":
-            if mode == "good":
+            if mode == "auth":
+                self._send(401, b"auth required")
+            elif mode == "good":
                 headers = [
                     ("Content-Security-Policy", GOOD_CSP),
                     ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
@@ -194,6 +221,36 @@ class TestWebPolicy(unittest.TestCase):
         result = web_policy.analyze_csp_headers([("Content-Security-Policy", policy)])
         self.assertTrue(any("дублирующаяся" in m for m in result["minor"]))
         self.assertTrue(any("неизвестная директива" in m for m in result["minor"]))
+
+    def test_csp_multiple_policies(self):
+        strict = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; object-src 'none'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+        loose = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; object-src 'none'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
+        )
+        combined = strict + ", " + loose
+        result = web_policy.analyze_csp_headers([("Content-Security-Policy", combined)])
+        self.assertEqual(result["policies"], 2)
+        self.assertTrue(result["frame_ancestors_restricted"])
+        self.assertEqual(result["major"], [])
+
+        open_policy = "default-src 'none'; frame-ancestors *"
+        result = web_policy.analyze_csp_headers(
+            [("Content-Security-Policy", strict), ("Content-Security-Policy", open_policy)]
+        )
+        self.assertEqual(result["policies"], 2)
+        self.assertFalse(result["frame_ancestors_restricted"])
+
+        unsafe = "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'none'"
+        result = web_policy.analyze_csp_headers(
+            [("Content-Security-Policy", strict + ", " + unsafe)]
+        )
+        self.assertEqual(result["policies"], 2)
+        self.assertTrue(any("unsafe-inline" in m for m in result["major"]))
+        self.assertTrue(result["frame_ancestors_restricted"])
 
     def test_hsts(self):
         self.assertEqual(web_policy.hsts_analysis([], False)["status"], "fail")
@@ -572,6 +629,70 @@ class TestSourceChecks(unittest.TestCase):
         self.assertTrue(meta["walk_truncated"] is False)
         self.assertTrue(all(c["status"] == "manual" for c in checks))
 
+    def test_safe_requirement_url_strips_credentials_and_query(self):
+        self.assertEqual(
+            _safe_requirement_url("git+https://user:secret@github.com/org/repo.git@main#egg=pkg"),
+            "git+https://github.com/org/repo.git@main",
+        )
+        self.assertEqual(
+            _safe_requirement_url("pkg @ https://user:secret@example.com/pkg.tar.gz?token=SECRET"),
+            "https://example.com/pkg.tar.gz",
+        )
+        self.assertEqual(_safe_requirement_url("http://[broken"), "URL")
+
+        write_tree(
+            self.root,
+            {
+                "requirements.txt": (
+                    "flask>=3.0\n"
+                    "pkg @ git+https://user:secret@github.com/org/repo.git@main\n"
+                )
+            },
+        )
+        checks, _meta = run_source_checks(self.checklist, self.root)
+        check = checks_by_id(checks)["SRC-REQ-PIN-001"]
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("github.com/org/repo.git@main", check["evidence"])
+        self.assertNotIn("secret", check["evidence"])
+        self.assertNotIn("user", check["evidence"])
+
+    def test_validate_source_dir_rejects_unc(self):
+        for bad in (r"\\server\share", "//server/share"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    validate_source_dir(bad)
+        self.assertEqual(validate_source_dir(self.root), self.root.resolve())
+
+    def test_junction_not_followed(self):
+        if os.name != "nt":
+            self.skipTest("junctions проверяются только на Windows")
+        outside_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_tmp.cleanup)
+        outside = Path(outside_tmp.name)
+        (outside / "app.py").write_text(BAD_APP_PY, encoding="utf-8")
+        link = self.root / "linked"
+        try:
+            proc = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc.returncode != 0:
+                self.skipTest("mklink /J недоступен: " + proc.stderr.strip())
+            self.assertTrue(_is_link_or_junction(link))
+            checks, meta = run_source_checks(self.checklist, self.root)
+            self.assertEqual(meta["files_scanned"], 0)
+            self.assertEqual(meta["files_total"], 0)
+            self.assertTrue(all(c["status"] == "manual" for c in checks))
+            self.assertTrue((outside / "app.py").exists())
+        finally:
+            try:
+                link.rmdir()
+            except OSError:
+                pass
+
 
 # ===========================================================================
 
@@ -590,22 +711,53 @@ class TestWebChecksIntegration(unittest.TestCase):
             server.server_close()
 
     def test_validate_target_url(self):
-        self.assertEqual(validate_target_url("example.com/path?x=1#frag"), "https://example.com/path?x=1")
-        self.assertEqual(validate_target_url("http://example.com"), "http://example.com/")
+        self.assertEqual(
+            validate_target_url("192.0.2.10/path?x=1#frag"), "https://192.0.2.10/path?x=1"
+        )
+        self.assertEqual(validate_target_url("http://192.0.2.10"), "http://192.0.2.10/")
+        self.assertEqual(
+            validate_target_url("https://пример.рф/путь?q=значение"),
+            "https://xn--e1afmkfd.xn--p1ai/%D0%BF%D1%83%D1%82%D1%8C?q=%D0%B7%D0%BD%D0%B0%D1%87%D0%B5%D0%BD%D0%B8%D0%B5",
+        )
         for bad in (
             "",
-            "ftp://example.com",
-            "http://user:pass@example.com/",
+            "ftp://192.0.2.10",
+            "http://user:pass@192.0.2.10/",
             "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://100.100.100.200/",
             "http://metadata.google.internal/",
             "http://[fe80::1]/",
             "http://[fd00:ec2::254]/",
-            "https://example.com:99999/",
+            "https://192.0.2.10:99999/",
         ):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     validate_target_url(bad)
         self.assertEqual(public_target_url("https://Example.COM/path?token=secret#x"), "https://example.com/path")
+
+    def test_blocked_ip_and_caa_helpers(self):
+        self.assertTrue(_blocked_ip("::ffff:169.254.169.254"))
+        self.assertTrue(_blocked_ip("100.100.100.200"))
+        self.assertTrue(_blocked_ip("169.254.169.254"))
+        self.assertFalse(_blocked_ip("192.0.2.10"))
+        self.assertTrue(_caa_has_issue(['0 issue "letsencrypt.org"']))
+        self.assertTrue(_caa_has_issue(['0 issuewild "letsencrypt.org"']))
+        self.assertFalse(_caa_has_issue(['0 iodef "mailto:security@example.com"']))
+        self.assertFalse(_caa_has_issue(["0 issue=letsencrypt.org"]))
+        self.assertFalse(_caa_has_issue([]))
+
+    def test_organizational_domain_and_variants(self):
+        self.assertEqual(_organizational_domain("www.bbc.co.uk"), "bbc.co.uk")
+        self.assertEqual(_organizational_domain("app.example.co.uk"), "example.co.uk")
+        self.assertEqual(_organizational_domain("example.com"), "example.com")
+        self.assertEqual(_organizational_domain("foo.github.io"), "foo.github.io")
+        variants = _domain_variants("www.bbc.co.uk")
+        self.assertIn("bbc.co.uk", variants)
+        self.assertNotIn("co.uk", variants)
+        variants = _domain_variants("www.foo.github.io")
+        self.assertIn("foo.github.io", variants)
+        self.assertNotIn("github.io", variants)
 
     def test_good_site_passive(self):
         checks = run_web_checks(self.checklist, self.good_url, timeout=3.0, active_checks=False)
@@ -621,7 +773,7 @@ class TestWebChecksIntegration(unittest.TestCase):
             "WEB-HDR-INFO-001": "pass",
             "WEB-STATUS-001": "pass",
             "WEB-COOKIE-001": "pass",
-            "WEB-CORS-001": "pass",
+            "WEB-CORS-001": "manual",  # на главной CORS нет; API/preflight не проверены
             "WEB-ROBOTS-001": "pass",
             "WEB-SECURITY-TXT-001": "pass",
             "WEB-TLS-001": "fail",  # локальный сервер без HTTPS
@@ -636,6 +788,8 @@ class TestWebChecksIntegration(unittest.TestCase):
         # DNS для IP-адреса не выполняется и честно помечается manual
         self.assertEqual(by_id["DNS-SPF-001"]["status"], "manual")
         self.assertEqual(by_id["DNS-DNSSEC-001"]["status"], "manual")
+        # Точные пункты чек-листа для HSTS и нестандартных статусов
+        self.assertEqual(by_id["WEB-HDR-HSTS-001"]["item_id"], "S11-I12")
         for check in checks:
             self.assertIsNotNone(self.checklist.get_item(check["item_id"]), check)
             self.assertTrue(check["item_id"].startswith(f"S{check['section']}-"), check["id"])
@@ -679,6 +833,219 @@ class TestWebChecksIntegration(unittest.TestCase):
         self.assertEqual(by_id["WEB-CONNECT-001"]["status"], "fail")
         self.assertEqual(by_id["WEB-CONNECT-MANUAL"]["status"], "manual")
 
+    def test_robots_unexpected_status_or_html_is_manual(self):
+        for mode in ("robots500", "robotshtml"):
+            with self.subTest(mode=mode):
+                server, url = start_site(mode)
+                try:
+                    check = _check_robots(self.checklist, url + "/", 3.0)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                self.assertEqual(check["status"], "manual", check["evidence"])
+
+    def test_auth_protected_root_item_id(self):
+        server, url = start_site("auth")
+        try:
+            checks = run_web_checks(self.checklist, url, timeout=3.0)
+        finally:
+            server.shutdown()
+            server.server_close()
+        status_check = checks_by_id(checks)["WEB-STATUS-001"]
+        self.assertEqual(status_check["status"], "manual")
+        self.assertEqual(status_check["section"], 16)
+        self.assertEqual(status_check["item_id"], "S16-I05")
+
+    def test_make_check_item_id_priority(self):
+        item = self.checklist.get_item("S11-I20")
+        self.assertIsNotNone(item)
+        check = make_check(
+            checklist=self.checklist,
+            check_id="TEST-001",
+            section=11,
+            title="TLS 1.3",
+            status="pass",
+            item_hint="HTTPS обязателен",
+            item_id="S11-I20",
+        )
+        self.assertEqual(check["item_id"], "S11-I20")
+        self.assertEqual(check["item_text"], item.text)
+
+    def test_sensitive_paths_partial_errors_are_error(self):
+        def fake_fetch(url, **kwargs):
+            if "/.env" in url:
+                return {"status": None, "headers": [], "body": b"", "error": "timeout"}
+            return {
+                "status": 404,
+                "headers": [("Content-Type", "text/plain")],
+                "body": b"not found",
+                "error": None,
+            }
+
+        with mock.patch.object(checks_web, "fetch_url", side_effect=fake_fetch), mock.patch.object(
+            checks_web, "_single_request", return_value={"error": "timeout", "status": None}
+        ):
+            checks = _check_sensitive_paths(self.checklist, "http://127.0.0.1:9/", 1.0)
+        by_id = checks_by_id(checks)
+        self.assertEqual(by_id["WEB-SENSITIVE-PATHS-001"]["status"], "error")
+        self.assertIn("/.env", by_id["WEB-SENSITIVE-PATHS-001"]["evidence"])
+        self.assertIn("pass не подтверждён", by_id["WEB-SENSITIVE-PATHS-001"]["evidence"])
+
+    def test_legacy_tls_result_mapping(self):
+        fake_ctx = mock.MagicMock()
+        with mock.patch.object(checks_web, "_legacy_tls_context", return_value=None):
+            res = _check_legacy_tls("127.0.0.1", 443, 1.0)
+        self.assertEqual(res["status"], "manual")
+        self.assertTrue(res["recommendation"])
+
+        with mock.patch.object(
+            checks_web, "_client_supports_legacy_tls", return_value=True
+        ), mock.patch.object(
+            checks_web, "_legacy_tls_context", return_value=fake_ctx
+        ), mock.patch.object(
+            checks_web.socket, "create_connection", side_effect=ssl.SSLError("tlsv1 alert protocol version")
+        ):
+            res = _check_legacy_tls("127.0.0.1", 443, 1.0)
+        self.assertEqual(res["status"], "pass")
+
+        with mock.patch.object(
+            checks_web, "_client_supports_legacy_tls", return_value=True
+        ), mock.patch.object(
+            checks_web, "_legacy_tls_context", return_value=fake_ctx
+        ), mock.patch.object(
+            checks_web.socket, "create_connection", side_effect=OSError("connection refused")
+        ):
+            res = _check_legacy_tls("127.0.0.1", 443, 1.0)
+        self.assertEqual(res["status"], "error")
+
+        with mock.patch.object(
+            checks_web, "_client_supports_legacy_tls", return_value=True
+        ), mock.patch.object(
+            checks_web, "_legacy_tls_context", return_value=fake_ctx
+        ), mock.patch.object(
+            checks_web.socket, "create_connection", return_value=mock.MagicMock()
+        ):
+            res = _check_legacy_tls("127.0.0.1", 443, 1.0)
+        self.assertEqual(res["status"], "fail")
+
+    def test_legacy_tls_closed_port_is_error(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        fake_ctx = mock.MagicMock()
+        with mock.patch.object(
+            checks_web, "_client_supports_legacy_tls", return_value=True
+        ), mock.patch.object(checks_web, "_legacy_tls_context", return_value=fake_ctx):
+            res = _check_legacy_tls("127.0.0.1", port, 1.0)
+        self.assertEqual(res["status"], "error")
+
+    def test_invalid_location_is_warn(self):
+        parsed = urlsplit("http://192.0.2.10/")
+        history = [
+            {
+                "url": "http://192.0.2.10/",
+                "status": 301,
+                "headers": [("Location", "http://[broken")],
+            }
+        ]
+        check = _redirect_check(self.checklist, parsed, "https", "192.0.2.10", 443, history, 1.0)
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("Location", check["evidence"])
+
+        probe = {
+            "status": 302,
+            "headers": [("Location", "http://[broken")],
+            "error": None,
+        }
+        https_parsed = urlsplit("https://192.0.2.10/")
+        with mock.patch.object(checks_web, "fetch_url", return_value=probe):
+            check = _redirect_check(self.checklist, https_parsed, "https", "192.0.2.10", 443, [], 1.0)
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("Location", check["evidence"])
+
+    def test_fetch_url_invalid_location_returns_error(self):
+        step = {
+            "url": "http://127.0.0.1:9/",
+            "status": 302,
+            "headers": [("Location", "http://[broken")],
+            "body": b"",
+            "tls_version": None,
+            "tls_cert": None,
+            "tls_verified": False,
+            "tls_error": None,
+            "error": None,
+        }
+        with mock.patch.object(checks_web, "_single_request", return_value=step):
+            res = fetch_url("http://127.0.0.1:9/", timeout=1.0)
+        self.assertTrue(res["error"])
+
+    def test_fetch_url_total_deadline_against_slow_trickle(self):
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        stop = threading.Event()
+
+        def trickle():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                conn.recv(4096)
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                    b"Content-Length: 100000\r\nConnection: close\r\n\r\n"
+                )
+                while not stop.is_set():
+                    conn.sendall(b"x")
+                    time.sleep(0.05)
+            except OSError:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        thread = threading.Thread(target=trickle, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.object(checks_web, "MAX_RESPONSE_SECONDS", 0.5):
+                started = time.monotonic()
+                res = fetch_url(
+                    f"http://127.0.0.1:{port}/",
+                    timeout=3.0,
+                    max_bytes=4096,
+                    follow_redirects=False,
+                )
+                elapsed = time.monotonic() - started
+        finally:
+            stop.set()
+            listener.close()
+            thread.join(timeout=2)
+        self.assertIsNotNone(res["error"], res)
+        self.assertLess(elapsed, 2.5)
+
+    def test_engine_internal_value_error_becomes_runtime_check(self):
+        with mock.patch("checker.engine.run_web_checks", side_effect=ValueError("boom")):
+            result = run_audit(self.checklist, self.good_url, timeout=3.0)
+        by_id = checks_by_id(result["checks"])
+        self.assertIn("WEB-RUNTIME-001", by_id)
+        self.assertEqual(by_id["WEB-RUNTIME-001"]["status"], "error")
+        self.assertIn("ValueError", by_id["WEB-RUNTIME-001"]["evidence"])
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(
+            "checker.engine.run_source_checks", side_effect=ValueError("boom-src")
+        ):
+            result = run_audit(self.checklist, self.good_url, source_dir=tmp, timeout=3.0)
+        by_id = checks_by_id(result["checks"])
+        self.assertIn("SRC-RUNTIME-001", by_id)
+        self.assertEqual(by_id["SRC-RUNTIME-001"]["status"], "error")
+        self.assertIn("ValueError", by_id["SRC-RUNTIME-001"]["evidence"])
+
     def test_engine_authorization_and_validation(self):
         with self.assertRaises(ValueError):
             run_audit(self.checklist, self.good_url, active_checks=True, authorized=False, timeout=3.0)
@@ -690,6 +1057,8 @@ class TestWebChecksIntegration(unittest.TestCase):
             run_audit(self.checklist, "ftp://example.com/", timeout=5.0)
         with self.assertRaises(ValueError):
             run_audit(self.checklist, self.good_url, source_dir=str(self._missing_dir()), timeout=3.0)
+        with self.assertRaises(ValueError):
+            run_audit(self.checklist, self.good_url, source_dir=r"\\server\share", timeout=3.0)
 
     def _missing_dir(self) -> Path:
         return Path(tempfile.gettempdir()) / "checker_definitely_missing_dir_xyz"
@@ -996,6 +1365,34 @@ class TestReport(unittest.TestCase):
         self.assertIn("Ошибок выполнения проверок нет.", md)
         self.assertIn("Пройденных автоматических проверок нет.", md)
 
+    def test_markdown_escapes_links_and_emphasis(self):
+        sample = self._sample()
+        sample["checks"][0]["evidence"] = (
+            "[click](https://evil.example) *bold* _it_ `code` a\\b"
+        )
+        md = build_markdown(sample, report_id="20261231-100000-abcdef12")
+        self.assertIn("\\[click\\](https://evil.example)", md)
+        self.assertIn("\\*bold\\*", md)
+        self.assertIn("\\_it\\_", md)
+        self.assertIn("\\`code\\`", md)
+        self.assertIn("a\\\\b", md)
+        self.assertNotIn("[click](", md)
+
+    def test_markdown_walk_truncated_notice(self):
+        sample = self._sample()
+        sample["options"]["source_provided"] = True
+        sample["source"] = {
+            "provided": True,
+            "files_scanned": 1,
+            "files_total": 1,
+            "bytes_scanned": 10,
+            "walk_truncated": True,
+        }
+        md = build_markdown(sample)
+        self.assertIn("достигнут лимит файлов", md)
+        sample["source"]["walk_truncated"] = False
+        self.assertNotIn("достигнут лимит файлов", build_markdown(sample))
+
     def test_json_report(self):
         payload = json.loads(build_json(self._sample(), report_id="rid-123"))
         self.assertEqual(payload["report_id"], "rid-123")
@@ -1061,6 +1458,9 @@ class TestStore(unittest.TestCase):
     def test_invalid_id_rejected(self):
         with self.assertRaises(ValueError):
             self.store.create_audit("BAD ID!", target_url="https://example.com/", source_provided=False, active=False, authorized=False, timeout=8.0)
+        with self.assertRaises(ValueError):
+            self.store.create_audit("abcdefgh\n", target_url="https://example.com/", source_provided=False, active=False, authorized=False, timeout=8.0)
+        self.assertIsNone(self.store.get_audit("abcdefgh\n"))
 
 
 # ===========================================================================
@@ -1224,6 +1624,8 @@ class TestWebApp(unittest.TestCase):
             ({"url": self.good_url, "active": True}, 400),
             ({"url": self.good_url, "source_dir": 123}, 400),
             ({"url": self.good_url, "source_dir": str(Path(self.tmp.name) / "missing")}, 400),
+            ({"url": self.good_url, "source_dir": r"\\server\share"}, 400),
+            ({"url": self.good_url, "source_dir": "//server/share"}, 400),
             ({"url": "ftp://example.com/"}, 400),
             ({"url": "http://169.254.169.254/"}, 400),
             ({"url": "http://user:pass@example.com/"}, 400),

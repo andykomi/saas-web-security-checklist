@@ -50,7 +50,11 @@ def _build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="запустить локальный веб-сервис (Flask)")
     serve.add_argument("--host", default=DEFAULT_HOST, help=f"адрес прослушивания (по умолчанию {DEFAULT_HOST})")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"порт (по умолчанию {DEFAULT_PORT})")
-    serve.add_argument("--data-dir", default=None, help="каталог данных SQLite (по умолчанию ./checker_data)")
+    serve.add_argument(
+        "--data-dir",
+        default=None,
+        help="каталог данных SQLite (по умолчанию CHECKER_DATA_DIR или checker_data в корне репозитория)",
+    )
     serve.add_argument(
         "--allow-non-loopback",
         action="store_true",
@@ -82,7 +86,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument("--format", choices=("md", "json"), default="md", help="формат отчёта (по умолчанию md)")
     audit.add_argument("--out", default=None, metavar="FILE", help="записать отчёт в файл (иначе — в stdout)")
-    audit.add_argument("--data-dir", default=None, help="каталог данных SQLite (по умолчанию ./checker_data)")
+    audit.add_argument(
+        "--data-dir",
+        default=None,
+        help="каталог данных SQLite (по умолчанию CHECKER_DATA_DIR или checker_data в корне репозитория)",
+    )
     audit.add_argument("--no-save", action="store_true", help="не сохранять результат в локальную БД")
 
     # ------------------------------------------------------------ checklist
@@ -136,6 +144,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         app.run(host=host, port=args.port, debug=False, use_reloader=False, threaded=True)
     except KeyboardInterrupt:
         pass
+    finally:
+        # Не ждём завершения текущего аудита: отменяем очередь и выходим сразу.
+        executor = app.extensions.get("checker_executor")
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
     return 0
 
 

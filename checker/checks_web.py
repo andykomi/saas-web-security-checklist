@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +27,7 @@ from .config import (
     DEFAULT_TIMEOUT,
     MAX_BODY_BYTES,
     MAX_REDIRECTS,
+    MAX_RESPONSE_SECONDS,
     SENSITIVE_PATHS,
     default_doh_url,
 )
@@ -74,9 +76,15 @@ def _blocked_ip(ip_text: str) -> bool:
         ip = ipaddress.ip_address(ip_text)
     except ValueError:
         return False
+    # IPv4-mapped IPv6 (::ffff:169.254.169.254) проверяем как исходный IPv4.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     if ip.is_unspecified or ip.is_multicast:
         return True
-    if ip.version == 4 and ip in ipaddress.ip_network("169.254.0.0/16"):
+    if ip.version == 4 and (
+        ip in ipaddress.ip_network("169.254.0.0/16")
+        or ip == ipaddress.ip_address("100.100.100.200")
+    ):
         return True
     if ip.version == 6 and ip in ipaddress.ip_network("fe80::/10"):
         return True
@@ -126,16 +134,26 @@ def validate_target_url(raw: str) -> str:
         raise ValueError("Некорректный порт в URL") from exc
     if not (1 <= port <= 65535):
         raise ValueError("Некорректный порт в URL")
-    if is_blocked_host(hostname, port):
+    try:
+        ipaddress.ip_address(hostname)
+        host_for_url = hostname.lower()
+    except ValueError:
+        try:
+            host_for_url = hostname.lower().encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValueError("Некорректное имя хоста в URL") from exc
+    if is_blocked_host(host_for_url, port):
         raise ValueError("Адрес относится к метаданным/служебным диапазонам и запрещён")
-    host_for_url = hostname.lower()
     if ":" in host_for_url and not host_for_url.startswith("["):
         host_for_url = f"[{host_for_url}]"
     netloc = host_for_url
     if parsed.port:
         netloc = f"{host_for_url}:{parsed.port}"
-    path = parsed.path or "/"
-    return urllib.parse.urlunsplit((scheme, netloc, path, parsed.query, ""))
+    path = urllib.parse.quote(
+        parsed.path or "/", safe="/%:@!$&'()*+,;=~-._"
+    )
+    query = urllib.parse.quote(parsed.query, safe="!$&'()*+,;=:@/?%~-._")
+    return urllib.parse.urlunsplit((scheme, netloc, path, query, ""))
 
 
 def public_target_url(url: str) -> str:
@@ -165,6 +183,48 @@ def _sanitize_error(text: Any) -> str:
     return text[:240]
 
 
+def _insecure_tls_context() -> ssl.SSLContext:
+    """Диагностический контекст без проверки сертификата (0 = проверка отключена).
+
+    Применяется только после того, как штатная проверка TLS уже завершилась
+    ошибкой: нужно получить TLS-версию и заголовки ответа для отчёта.
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = 0
+    return ctx
+
+
+def _remaining_time(deadline: float, timeout: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("превышен общий лимит времени на ответ")
+    return min(timeout, remaining)
+
+
+def _read_body_limited(
+    resp: http.client.HTTPResponse,
+    conn: http.client.HTTPConnection,
+    *,
+    max_bytes: int,
+    deadline: float,
+    timeout: float,
+) -> bytes:
+    """Читает тело порциями, не позволяя медленному потоку занять слот навсегда."""
+    chunks: list[bytes] = []
+    total = 0
+    while total < max_bytes:
+        limit = _remaining_time(deadline, timeout)
+        if conn.sock is not None:
+            conn.sock.settimeout(limit)
+        chunk = resp.read1(min(8192, max_bytes - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
 def _single_request(
     *,
     scheme: str,
@@ -175,6 +235,7 @@ def _single_request(
     method: str = "GET",
     max_bytes: int = MAX_BODY_BYTES,
     extra_headers: dict[str, str] | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "status": None,
@@ -187,11 +248,15 @@ def _single_request(
         "error": None,
         "method": method,
     }
+    if deadline is None:
+        deadline = time.monotonic() + MAX_RESPONSE_SECONDS
     conn: http.client.HTTPConnection | None = None
     try:
         if scheme == "https":
             ctx = ssl.create_default_context()
-            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+            conn = http.client.HTTPSConnection(
+                host, port, timeout=_remaining_time(deadline, timeout), context=ctx
+            )
             try:
                 conn.connect()
                 result.update(
@@ -203,8 +268,10 @@ def _single_request(
                 result["tls_error"] = _sanitize_error(str(exc))
                 if conn:
                     conn.close()
-                ctx2 = ssl._create_unverified_context()
-                conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx2)
+                ctx2 = _insecure_tls_context()
+                conn = http.client.HTTPSConnection(
+                    host, port, timeout=_remaining_time(deadline, timeout), context=ctx2
+                )
                 conn.connect()
                 result.update(
                     tls_version=conn.sock.version() if conn.sock else None,
@@ -215,8 +282,10 @@ def _single_request(
                 result["tls_error"] = _sanitize_error(str(exc))
                 if conn:
                     conn.close()
-                ctx2 = ssl._create_unverified_context()
-                conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx2)
+                ctx2 = _insecure_tls_context()
+                conn = http.client.HTTPSConnection(
+                    host, port, timeout=_remaining_time(deadline, timeout), context=ctx2
+                )
                 conn.connect()
                 result.update(
                     tls_version=conn.sock.version() if conn.sock else None,
@@ -224,7 +293,9 @@ def _single_request(
                     tls_cert=None,
                 )
         else:
-            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            conn = http.client.HTTPConnection(
+                host, port, timeout=_remaining_time(deadline, timeout)
+            )
             conn.connect()
 
         headers_req = {
@@ -235,12 +306,18 @@ def _single_request(
         }
         if extra_headers:
             headers_req.update(extra_headers)
+        if conn.sock is not None:
+            conn.sock.settimeout(_remaining_time(deadline, timeout))
         conn.request(method, target, headers=headers_req)
+        if conn.sock is not None:
+            conn.sock.settimeout(_remaining_time(deadline, timeout))
         resp = conn.getresponse()
         result["status"] = resp.status
         result["headers"] = [(k, v) for k, v in resp.getheaders()]
         if method != "HEAD":
-            result["body"] = resp.read(max_bytes)
+            result["body"] = _read_body_limited(
+                resp, conn, max_bytes=max_bytes, deadline=deadline, timeout=timeout
+            )
     except (OSError, ssl.SSLError, http.client.HTTPException, ValueError) as exc:
         result["error"] = _sanitize_error(exc)
     finally:
@@ -263,6 +340,7 @@ def fetch_url(
 ) -> dict[str, Any]:
     """GET/HEAD с ручной обработкой редиректов (каждый хост проверяется)."""
     current = url
+    deadline = time.monotonic() + MAX_RESPONSE_SECONDS
     history: list[dict[str, Any]] = []
     seen: set[str] = set()
     combined: dict[str, Any] = {
@@ -311,6 +389,7 @@ def fetch_url(
             method=method,
             max_bytes=max_bytes,
             extra_headers=extra_headers,
+            deadline=deadline,
         )
         step["url"] = current
         history.append(step)
@@ -334,11 +413,11 @@ def fetch_url(
             and step["status"] in REDIRECT_STATUSES
             and location
         ):
-            nxt = urllib.parse.urljoin(current, location.strip())
             try:
+                nxt = urllib.parse.urljoin(current, location.strip())
                 current = validate_target_url(nxt)
             except ValueError as exc:
-                combined["error"] = _sanitize_error(str(exc))
+                combined["error"] = _sanitize_error(str(exc) or "некорректный Location")
                 return combined
             continue
         return combined
@@ -364,23 +443,94 @@ def _formats_cert(cert: dict[str, Any] | None) -> tuple[str, float | None]:
         return str(not_after), None
 
 
-def _check_legacy_tls(host: str, port: int, timeout: float) -> bool:
-    """True — удалось согласовать TLS 1.0/1.1; False — отключено/не удалось."""
+def _legacy_tls_context() -> ssl.SSLContext | None:
     try:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        ctx.verify_mode = 0  # без проверки сертификата: проверяется только протокол
         ctx.minimum_version = ssl.TLSVersion.TLSv1
         ctx.maximum_version = ssl.TLSVersion.TLSv1_1
         try:
-            ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            ctx.set_ciphers("ALL:@SECLEVEL=0")
         except ssl.SSLError:
-            pass
+            try:
+                ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            except ssl.SSLError:
+                pass
+        return ctx
+    except (ssl.SSLError, ValueError):
+        return None
+
+
+def _client_supports_legacy_tls(ctx: ssl.SSLContext) -> bool:
+    try:
+        ciphers = ctx.get_ciphers()
+    except (ssl.SSLError, ValueError):
+        return False
+    legacy = {"SSLV3", "TLSV1", "TLSV1.0", "TLSV1.1"}
+    return any(str(c.get("protocol", "")).upper() in legacy for c in ciphers)
+
+
+def _check_legacy_tls(host: str, port: int, timeout: float) -> dict[str, str]:
+    """Проверяет, согласует ли сервер TLS 1.0/1.1.
+
+    fail — сервер согласовал устаревший протокол; pass — сервер его отклонил;
+    manual — клиент не может предложить TLS 1.0/1.1; error — сеть/таймаут,
+    достоверного вывода сделать нельзя.
+    """
+    ctx = _legacy_tls_context()
+    if ctx is None or not _client_supports_legacy_tls(ctx):
+        return {
+            "status": "manual",
+            "evidence": (
+                "Не удалось проверить: криптобиблиотека клиента (OpenSSL) не позволяет "
+                "предложить устаревшие TLS 1.0/1.1. Проверить вручную: testssl.sh, SSL Labs "
+                "или nmap --script ssl-enum-ciphers."
+            ),
+            "recommendation": (
+                "Проверить поддержку TLS 1.0/1.1 внешним сканером; в конфигурации разрешить только TLS 1.2/1.3."
+            ),
+        }
+    try:
         with socket.create_connection((host, port), timeout=min(timeout, 5.0)) as sock:
             with ctx.wrap_socket(sock, server_hostname=host):
-                return True
-    except (ssl.SSLError, OSError, ValueError):
-        return False
+                return {
+                    "status": "fail",
+                    "evidence": "Сервер согласовал устаревший протокол TLS 1.0/1.1.",
+                    "recommendation": (
+                        "Разрешить только TLS 1.2/1.3 в nginx/приложении, перезагрузить конфигурацию."
+                    ),
+                }
+    except ssl.SSLError as exc:
+        text = str(exc)
+        low = text.lower()
+        if "no protocols" in low or "no ciphers" in low:
+            return {
+                "status": "manual",
+                "evidence": (
+                    "Не удалось проверить: клиент не смог предложить TLS 1.0/1.1 ("
+                    + _sanitize_error(text)
+                    + ")."
+                ),
+                "recommendation": "Проверить поддержку TLS 1.0/1.1 внешним сканером.",
+            }
+        return {
+            "status": "pass",
+            "evidence": "Сервер отклонил согласование TLS 1.0/1.1 (" + _sanitize_error(text) + ").",
+            "recommendation": "",
+        }
+    except ValueError as exc:
+        return {
+            "status": "manual",
+            "evidence": "Не удалось проверить TLS 1.0/1.1: " + _sanitize_error(exc),
+            "recommendation": "Проверить поддержку TLS 1.0/1.1 внешним сканером.",
+        }
+    except OSError as exc:
+        return {
+            "status": "error",
+            "evidence": "Не удалось проверить TLS 1.0/1.1: " + _sanitize_error(exc),
+            "recommendation": "Повторить проверку при доступном сайте; проверить TLS-конфигурацию вручную.",
+        }
 
 
 def _check_tls13(host: str, port: int, timeout: float) -> bool:
@@ -428,16 +578,132 @@ def _doh_query(
     return answers, None, bool(ad) if ad is not None else None
 
 
+# Распространённые многоуровневые публичные суффиксы (полный PSL в stdlib
+# недоступен). Без них организационный домен для www.bbc.co.uk определялся бы
+# как co.uk, и DMARC/SPF/MTA-STS/TLS-RPT ошибочно искались бы у суффикса.
+_MULTI_LABEL_PUBLIC_SUFFIXES = frozenset(
+    {
+        # Великобритания
+        "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk", "ltd.uk", "plc.uk", "net.uk",
+        "sch.uk", "nhs.uk", "police.uk", "mod.uk",
+        # Австралия, Новая Зеландия
+        "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
+        "co.nz", "net.nz", "org.nz", "govt.nz", "ac.nz", "school.nz",
+        # Азия
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "ed.jp", "gr.jp", "lg.jp",
+        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn",
+        "com.hk", "edu.hk", "gov.hk", "org.hk", "idv.hk", "net.hk",
+        "com.tw", "edu.tw", "gov.tw", "org.tw", "idv.tw", "net.tw",
+        "com.sg", "edu.sg", "gov.sg", "org.sg", "net.sg",
+        "co.kr", "or.kr", "ne.kr", "go.kr", "ac.kr", "re.kr",
+        "co.in", "net.in", "org.in", "ac.in", "gov.in", "edu.in", "res.in", "firm.in",
+        "com.my", "org.my", "net.my", "edu.my", "gov.my",
+        "co.th", "or.th", "ac.th", "go.th", "in.th", "mi.th", "net.th",
+        "com.ph", "org.ph", "net.ph", "edu.ph", "gov.ph",
+        "com.vn", "org.vn", "net.vn", "edu.vn", "gov.vn", "int.vn",
+        "com.pk", "org.pk", "net.pk", "edu.pk", "gov.pk",
+        "com.bd", "org.bd", "net.bd", "edu.bd", "gov.bd",
+        "com.np", "org.np", "net.np", "edu.np", "gov.np",
+        "com.mm", "org.mm", "net.mm", "edu.mm", "gov.mm",
+        "com.kh", "org.kh", "net.kh", "edu.kh", "gov.kh",
+        "co.id", "or.id", "ac.id", "go.id", "web.id", "my.id", "biz.id",
+        "com.sa", "net.sa", "org.sa", "edu.sa", "gov.sa", "med.sa",
+        "co.ae", "net.ae", "org.ae", "ac.ae", "gov.ae",
+        "com.qa", "net.qa", "org.qa", "edu.qa", "gov.qa",
+        "com.kw", "net.kw", "org.kw", "edu.kw", "gov.kw",
+        "com.bh", "net.bh", "org.bh", "edu.bh", "gov.bh",
+        "com.om", "net.om", "org.om", "edu.om", "gov.om",
+        "com.jo", "net.jo", "org.jo", "edu.jo", "gov.jo",
+        "com.lb", "edu.lb", "gov.lb", "org.lb", "net.lb",
+        # Америка
+        "com.br", "net.br", "org.br", "gov.br", "edu.br", "mil.br", "art.br", "blog.br",
+        "com.ar", "net.ar", "org.ar", "gov.ar", "edu.ar", "gob.ar",
+        "com.mx", "org.mx", "net.mx", "gob.mx", "edu.mx",
+        "com.co", "org.co", "net.co", "gov.co", "edu.co",
+        "com.pe", "org.pe", "net.pe", "gob.pe", "edu.pe",
+        "com.ve", "org.ve", "net.ve", "gob.ve", "edu.ve",
+        "com.ec", "org.ec", "net.ec", "gob.ec", "edu.ec",
+        "com.uy", "org.uy", "net.uy", "gub.uy", "edu.uy",
+        "com.bo", "org.bo", "net.bo", "gob.bo", "edu.bo",
+        "com.py", "org.py", "net.py", "gov.py", "edu.py",
+        "com.do", "org.do", "net.do", "gob.do", "edu.do",
+        "com.gt", "org.gt", "net.gt", "gob.gt", "edu.gt",
+        "com.cr", "org.cr", "net.cr", "go.cr", "ac.cr",
+        "com.pa", "org.pa", "net.pa", "gob.pa", "edu.pa",
+        "com.sv", "org.sv", "gob.sv", "edu.sv",
+        "com.hn", "org.hn", "net.hn", "gob.hn", "edu.hn",
+        "com.ni", "org.ni", "net.ni", "gob.ni", "edu.ni",
+        "com.jm", "org.jm", "net.jm", "gov.jm", "edu.jm",
+        "com.tt", "org.tt", "net.tt", "gov.tt", "edu.tt",
+        "com.bs", "org.bs", "net.bs", "gov.bs", "edu.bs",
+        "com.bb", "org.bb", "net.bb", "gov.bb", "edu.bb",
+        "com.bz", "org.bz", "net.bz", "gov.bz", "edu.bz",
+        "com.gy", "org.gy", "net.gy", "gov.gy",
+        "com.sr", "org.sr", "net.sr", "gov.sr",
+        "com.pr", "org.pr", "net.pr", "gov.pr", "edu.pr",
+        "com.cu", "org.cu", "net.cu", "gob.cu", "edu.cu",
+        # Африка
+        "co.za", "org.za", "net.za", "gov.za", "ac.za", "edu.za", "web.za",
+        "co.ke", "or.ke", "ne.ke", "go.ke", "ac.ke", "sc.ke",
+        "co.tz", "or.tz", "ne.tz", "go.tz", "ac.tz",
+        "co.ug", "or.ug", "ne.ug", "go.ug", "ac.ug",
+        "com.ng", "org.ng", "net.ng", "gov.ng", "edu.ng",
+        "com.gh", "org.gh", "net.gh", "gov.gh", "edu.gh",
+        "com.eg", "org.eg", "net.eg", "gov.eg", "edu.eg",
+        "com.et", "org.et", "net.et", "gov.et", "edu.et",
+        "co.zw", "org.zw", "gov.zw", "ac.zw",
+        "co.zm", "org.zm", "gov.zm", "ac.zm",
+        "co.bw", "org.bw", "gov.bw", "ac.bw",
+        "com.na", "org.na", "co.na", "gov.na", "ac.na",
+        "com.ly", "org.ly", "net.ly", "gov.ly", "edu.ly",
+        "com.sd", "org.sd", "net.sd", "gov.sd", "edu.sd",
+        "com.mu", "org.mu", "net.mu", "gov.mu", "ac.mu",
+        # Европа и прочее
+        "com.tr", "org.tr", "net.tr", "gov.tr", "edu.tr", "gen.tr", "biz.tr",
+        "com.ua", "org.ua", "net.ua", "gov.ua", "edu.ua", "in.ua", "kiev.ua",
+        "com.cy", "org.cy", "net.cy", "gov.cy", "ac.cy",
+        "com.mt", "org.mt", "net.mt", "gov.mt", "edu.mt",
+        "com.gi", "org.gi", "net.gi", "gov.gi",
+        "com.ru", "org.ru", "net.ru", "pp.ru",
+        "co.il", "org.il", "net.il", "ac.il", "gov.il", "muni.il",
+        "com.es", "org.es", "nom.es", "gob.es", "edu.es",
+        "com.pt", "org.pt", "net.pt", "gov.pt", "edu.pt",
+        "com.gr", "org.gr", "net.gr", "gov.gr", "edu.gr",
+        "com.pl", "org.pl", "net.pl", "info.pl", "biz.pl", "edu.pl", "gov.pl",
+        "com.ro", "org.ro", "tm.ro", "nt.ro", "nom.ro",
+        "com.ru", "org.ru", "net.ru",
+        # Приватные суффиксы популярных платформ
+        "github.io", "gitlab.io", "githubusercontent.com", "herokuapp.com",
+        "appspot.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev",
+        "azurewebsites.net", "cloudfront.net", "blogspot.com", "wordpress.com",
+        "fly.dev", "onrender.com", "railway.app", "firebaseapp.com", "web.app",
+    }
+)
+
+
+def _organizational_domain(host: str) -> str:
+    """Домен, для которого имеет смысл искать SPF/DMARC/MTA-STS/TLS-RPT."""
+    parts = host.split(".")
+    if len(parts) <= 2:
+        return host
+    last_two = ".".join(parts[-2:])
+    if last_two in _MULTI_LABEL_PUBLIC_SUFFIXES:
+        if len(parts) == 3:
+            return host  # сам публичный суффикс — организационного домена нет
+        return ".".join(parts[-3:])
+    return last_two
+
+
 def _domain_variants(host: str) -> list[str]:
     host = host.lower().rstrip(".")
     variants = [host]
     if host.startswith("www."):
-        variants.append(host[4:])
-    parts = host.split(".")
-    if len(parts) > 2:
-        base = ".".join(parts[-2:])
-        if base not in variants:
-            variants.append(base)
+        rest = host[4:]
+        if rest and rest not in variants:
+            variants.append(rest)
+    base = _organizational_domain(host)
+    if base and base not in variants:
+        variants.append(base)
     return variants
 
 
@@ -518,7 +784,38 @@ def _check_robots(checklist: Checklist, base_url: str, timeout: float) -> dict[s
             evidence="robots.txt отсутствует (HTTP 404) — служебные пути не перечисляются.",
             item_hint="robots.txt",
         )
+    if res["status"] != 200:
+        return make_check(
+            checklist=checklist,
+            check_id="WEB-ROBOTS-001",
+            section=11,
+            title="robots.txt не раскрывает служебные пути",
+            status="manual",
+            severity="low",
+            evidence=(
+                f"robots.txt вернул HTTP {res['status']}: содержимое не проанализировано. "
+                "Проверить вручную, что robots.txt отдаётся как text/plain и не перечисляет служебные пути."
+            ),
+            recommendation="Проверить robots.txt и sitemap.xml вручную; для отсутствующего файла допустим 404.",
+            item_hint="robots.txt",
+        )
     text = res["body"].decode("utf-8", "replace")
+    stripped = text.lstrip("\ufeff \t\r\n").lower()
+    if stripped.startswith("<!doctype html") or stripped.startswith("<html"):
+        return make_check(
+            checklist=checklist,
+            check_id="WEB-ROBOTS-001",
+            section=11,
+            title="robots.txt не раскрывает служебные пути",
+            status="manual",
+            severity="low",
+            evidence=(
+                "На /robots.txt получена HTML-страница (вероятно, SPA-заглушка) — это не robots.txt. "
+                "Проверить содержимое вручную."
+            ),
+            recommendation="Отдавать /robots.txt только как настоящий robots.txt (text/plain) или 404.",
+            item_hint="robots.txt",
+        )
     exposed: list[str] = []
     for line in text.splitlines():
         m = re.match(r"(?i)^\s*disallow:\s*(\S+)", line)
@@ -582,9 +879,16 @@ def _check_cors(checklist: Checklist, final_url: str, timeout: float) -> dict[st
             check_id="WEB-CORS-001",
             section=9,
             title="CORS не доверяет произвольному Origin с credentials",
-            status="pass",
+            status="manual",
             severity="medium",
-            evidence="Ответ на GET с тестовым Origin не содержит CORS-заголовков (CORS не включён для произвольных источников).",
+            evidence=(
+                "GET главной страницы с тестовым Origin не содержит CORS-заголовков: на этой странице "
+                "CORS не включён. Это не исключает CORS на API-маршрутах и preflight-запросах."
+            ),
+            recommendation=(
+                "Проверить CORS на API-маршрутах и preflight (OPTIONS): явный allowlist источников, "
+                "без * вместе с credentials."
+            ),
             item_hint="CORS",
         )
     return make_check(
@@ -656,7 +960,8 @@ def _check_sensitive_paths(
                 item_hint="Чувствительные пути",
             )
         )
-    elif errors and len(errors) >= len(checked):
+    elif errors:
+        # Частичная проверка не даёт права на pass: непроверенный путь может быть открыт.
         checks.append(
             make_check(
                 checklist=checklist,
@@ -665,15 +970,16 @@ def _check_sensitive_paths(
                 title="Чувствительные пути недоступны снаружи",
                 status="error",
                 severity="medium",
-                evidence="; ".join(errors)[:500],
-                recommendation="Повторить проверку при доступном сайте.",
+                evidence=(
+                    "Проверка выполнена не полностью, pass не подтверждён. Ошибки запросов: "
+                    + "; ".join(errors)[:500]
+                ),
+                recommendation="Повторить проверку при доступном сайте; проверить чувствительные пути вручную.",
                 item_hint="Чувствительные пути",
             )
         )
     else:
         evidence = f"Проверены пути: {', '.join(checked)} — HTTP 200 с содержимым не обнаружен."
-        if errors:
-            evidence += " Ошибки запросов: " + "; ".join(errors)[:300]
         checks.append(
             make_check(
                 checklist=checklist,
@@ -774,6 +1080,11 @@ def _dns_manual_checks(
         )
         for check_id, title, hint in specs
     ]
+
+
+def _caa_has_issue(answers: list[str]) -> bool:
+    """CAA-запись вида '0 issue "ca.example"' (RFC 8659), а не 'issue=...'."""
+    return any(re.search(r"(?i)(?:^|\s)issue(?:wild)?(?:\s|$)", a) for a in answers)
 
 
 def _check_dns(
@@ -1050,7 +1361,7 @@ def _check_dns(
                 item_hint="CAA",
             )
         )
-    elif not any(re.search(r"(?i)\bissue(?:wild)?\s*=", a) for a in caa_answers):
+    elif not _caa_has_issue(caa_answers):
         checks.append(
             make_check(
                 checklist=checklist,
@@ -1335,8 +1646,16 @@ def _redirect_check(
         if first is None:
             return mk("warn", "medium", "HTTPS получен без явного первого редиректа.", "")
         loc = _header_first(first.get("headers") or [], "Location") or ""
-        target = urllib.parse.urljoin(first.get("url", ""), loc.strip())
-        target_parsed = urllib.parse.urlsplit(target)
+        try:
+            target = urllib.parse.urljoin(first.get("url", ""), loc.strip())
+            target_parsed = urllib.parse.urlsplit(target)
+        except ValueError:
+            return mk(
+                "warn",
+                "medium",
+                "HTTP-редирект содержит некорректный заголовок Location — цель не разобрана.",
+                "Проверить Location первого HTTP-редиректа: он должен вести на https:// того же хоста.",
+            )
         if target_parsed.scheme.lower() != "https":
             return mk(
                 "fail",
@@ -1383,8 +1702,16 @@ def _redirect_check(
         )
     status = probe.get("status")
     loc = _header_first(probe.get("headers") or [], "Location") or ""
-    loc_url = urllib.parse.urljoin(http_url, loc.strip()) if loc else ""
-    loc_parsed = urllib.parse.urlsplit(loc_url) if loc_url else None
+    try:
+        loc_url = urllib.parse.urljoin(http_url, loc.strip()) if loc else ""
+        loc_parsed = urllib.parse.urlsplit(loc_url) if loc_url else None
+    except ValueError:
+        return mk(
+            "warn",
+            "medium",
+            "HTTP-порт отвечает редиректом с некорректным заголовком Location — цель не разобрана.",
+            "Проверить редирект http→https: Location должен быть корректным https://-адресом того же хоста.",
+        )
     if status in (301, 302, 307, 308) and loc_parsed and loc_parsed.scheme == "https":
         if (loc_parsed.hostname or "").lower() != host:
             return mk(
@@ -1557,14 +1884,10 @@ def run_web_checks(
                     check_id="WEB-TLS-002",
                     section=11,
                     title="Устаревшие TLS 1.0/1.1 отключены",
-                    status="fail" if legacy else "pass",
+                    status=legacy["status"],
                     severity="high",
-                    evidence="Сервер согласовал устаревший протокол TLS 1.0/1.1."
-                    if legacy
-                    else "Согласование TLS 1.0/1.1 не удалось (протоколы отключены).",
-                    recommendation="Разрешить только TLS 1.2/1.3 в nginx/приложении, перезагрузить конфигурацию."
-                    if legacy
-                    else "",
+                    evidence=legacy["evidence"],
+                    recommendation=legacy.get("recommendation", ""),
                     item_hint="TLS 1.2+",
                 )
             ]
@@ -1583,7 +1906,7 @@ def run_web_checks(
                     if tls13
                     else "TLS 1.3 не согласован (не критично, если TLS 1.2 настроен безопасно).",
                     recommendation="" if tls13 else "По возможности включить TLS 1.3 в nginx/ОС.",
-                    item_hint="TLS 1.2+",
+                    item_id="S11-I20",
                 )
             ]
         )
@@ -1693,7 +2016,7 @@ def run_web_checks(
                 severity=hsts.get("severity", "high"),
                 evidence=hsts["evidence"],
                 recommendation=hsts.get("recommendation", ""),
-                item_hint="HSTS",
+                item_id="S11-I12",
             )
         ]
     )
@@ -1843,12 +2166,12 @@ def run_web_checks(
                 make_check(
                     checklist=checklist,
                     check_id="WEB-STATUS-001",
-                    section=11,
+                    section=16,
                     title="Корневая страница отвечает без ошибки сервера",
                     status="manual",
                     severity="info",
                     evidence=f"HTTP {status}: главная закрыта авторизацией; заголовки сняты с этой страницы.",
-                    item_hint="HTTPS обязателен",
+                    item_id="S16-I05",
                 )
             ]
         )

@@ -6,13 +6,13 @@ import logging
 import threading
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 
 from flask import Flask, Response, jsonify, render_template, request
 
 from . import __version__
 from .checklist import Checklist
+from .checks_source import validate_source_dir
 from .config import (
     DEFAULT_TIMEOUT,
     MAX_PENDING_JOBS,
@@ -298,10 +298,10 @@ def create_app(
             if candidate:
                 if len(candidate) > 1024:
                     return _error(400, "Путь к исходникам слишком длинный")
-                path = Path(candidate).expanduser()
-                if not path.exists() or not path.is_dir():
-                    return _error(400, "Каталог исходников не найден или не является каталогом")
-                source_dir = str(path.resolve())
+                try:
+                    source_dir = str(validate_source_dir(candidate))
+                except ValueError as exc:
+                    return _error(400, str(exc))
 
         active = payload.get("active", False)
         authorized = payload.get("authorized", False)
