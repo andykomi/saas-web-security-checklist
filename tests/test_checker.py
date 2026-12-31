@@ -37,6 +37,7 @@ from checker.checks_web import (
     _domain_variants,
     _organizational_domain,
     _redirect_check,
+    _spf_lookup_count,
     fetch_url,
     public_target_url,
     run_web_checks,
@@ -657,7 +658,13 @@ class TestSourceChecks(unittest.TestCase):
         self.assertNotIn("user", check["evidence"])
 
     def test_validate_source_dir_rejects_unc(self):
-        for bad in (r"\\server\share", "//server/share"):
+        for bad in (
+            r"\\server\share",
+            "//server/share",
+            r"/\server/share",
+            r"\/server/share",
+            r"\\?\UNC\server\share",
+        ):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     validate_source_dir(bad)
@@ -844,6 +851,80 @@ class TestWebChecksIntegration(unittest.TestCase):
                     server.server_close()
                 self.assertEqual(check["status"], "manual", check["evidence"])
 
+    def test_robots_prefix_matches_only_on_path_boundary(self):
+        def robots_res(body: bytes):
+            return {
+                "error": None,
+                "status": 200,
+                "headers": [("Content-Type", "text/plain")],
+                "body": body,
+            }
+
+        benign = b"User-agent: *\nDisallow: /apple-touch-icon.png\nDisallow: /application/\nDisallow: /api-docs\n"
+        with mock.patch.object(checks_web, "fetch_url", return_value=robots_res(benign)):
+            check = _check_robots(self.checklist, "http://127.0.0.1:9/", 1.0)
+        self.assertEqual(check["status"], "pass", check["evidence"])
+
+        for body in (
+            b"User-agent: *\nDisallow: /app/\n",
+            b"User-agent: *\nDisallow: /api\n",
+            b"User-agent: *\nDisallow: /admin*\n",
+        ):
+            with self.subTest(body=body):
+                with mock.patch.object(checks_web, "fetch_url", return_value=robots_res(body)):
+                    check = _check_robots(self.checklist, "http://127.0.0.1:9/", 1.0)
+                self.assertEqual(check["status"], "warn", check["evidence"])
+
+    def test_spf_lookup_count_counts_qualified_mechanisms(self):
+        self.assertEqual(_spf_lookup_count("v=spf1 +include:spf.example.com -all"), 1)
+        self.assertEqual(_spf_lookup_count("v=spf1 +a ~mx ?exists:%{i}.example.com -all"), 3)
+        self.assertEqual(_spf_lookup_count("v=spf1 redirect=_spf.example.com"), 1)
+        self.assertEqual(_spf_lookup_count("v=spf1 ip4:192.0.2.0/24 -all"), 0)
+
+    def test_active_checks_use_final_origin_after_http_to_https_redirect(self):
+        main = {
+            "error": None,
+            "final_url": "https://127.0.0.1:9/",
+            "status": 200,
+            "headers": [("Content-Type", "text/html")],
+            "body": b"<html>ok</html>",
+            "history": [],
+            "tls_verified": True,
+            "tls_cert": None,
+            "tls_version": "TLSv1.3",
+            "tls_error": None,
+        }
+
+        def fake_fetch(url, **kwargs):
+            if kwargs.get("follow_redirects"):
+                return main
+            return {
+                "error": None,
+                "status": 404,
+                "headers": [],
+                "body": b"",
+                "final_url": url,
+                "history": [],
+            }
+
+        redirect_check = make_check(
+            checklist=self.checklist,
+            check_id="WEB-REDIRECT-001",
+            section=11,
+            title="HTTP перенаправляется на HTTPS (301/308)",
+            status="pass",
+        )
+        with mock.patch.object(checks_web, "fetch_url", side_effect=fake_fetch), mock.patch.object(
+            checks_web, "_check_legacy_tls", return_value={"status": "pass", "evidence": "ok"}
+        ), mock.patch.object(checks_web, "_check_tls13", return_value=True), mock.patch.object(
+            checks_web, "_redirect_check", return_value=redirect_check
+        ), mock.patch.object(checks_web, "_check_dns", return_value=[]), mock.patch.object(
+            checks_web, "_check_sensitive_paths", return_value=[]
+        ) as active_mock:
+            run_web_checks(self.checklist, "http://127.0.0.1:9/", timeout=1.0, active_checks=True)
+        active_mock.assert_called_once()
+        self.assertEqual(active_mock.call_args[0][1], "https://127.0.0.1:9/")
+
     def test_auth_protected_root_item_id(self):
         server, url = start_site("auth")
         try:
@@ -890,6 +971,68 @@ class TestWebChecksIntegration(unittest.TestCase):
         self.assertEqual(by_id["WEB-SENSITIVE-PATHS-001"]["status"], "error")
         self.assertIn("/.env", by_id["WEB-SENSITIVE-PATHS-001"]["evidence"])
         self.assertIn("pass не подтверждён", by_id["WEB-SENSITIVE-PATHS-001"]["evidence"])
+
+    def test_sensitive_paths_baseline_error_is_not_critical_fail(self):
+        def fake_fetch(url, **kwargs):
+            if "__checker_missing_" in url:
+                return {"status": None, "headers": [], "body": b"", "error": "timeout"}
+            if "/.env" in url:
+                return {
+                    "status": 200,
+                    "headers": [("Content-Type", "text/html")],
+                    "body": b"<html>spa</html>",
+                    "error": None,
+                }
+            return {
+                "status": 404,
+                "headers": [("Content-Type", "text/plain")],
+                "body": b"not found",
+                "error": None,
+            }
+
+        with mock.patch.object(checks_web, "fetch_url", side_effect=fake_fetch), mock.patch.object(
+            checks_web, "_single_request", return_value={"error": "timeout", "status": None}
+        ):
+            checks = _check_sensitive_paths(self.checklist, "http://127.0.0.1:9/", 1.0)
+        check = checks_by_id(checks)["WEB-SENSITIVE-PATHS-001"]
+        self.assertEqual(check["status"], "error")
+        self.assertIn("/.env", check["evidence"])
+        self.assertNotEqual(check["status"], "fail")
+
+    def test_trace_200_without_echo_is_manual(self):
+        def fake_fetch(url, **kwargs):
+            return {
+                "status": 404,
+                "headers": [("Content-Type", "text/plain")],
+                "body": b"not found",
+                "error": None,
+            }
+
+        with mock.patch.object(checks_web, "fetch_url", side_effect=fake_fetch), mock.patch.object(
+            checks_web,
+            "_single_request",
+            return_value={"error": None, "status": 200, "body": b"<html>ok</html>"},
+        ):
+            checks = _check_sensitive_paths(self.checklist, "http://127.0.0.1:9/", 1.0)
+        self.assertEqual(checks_by_id(checks)["WEB-TRACE-001"]["status"], "manual")
+
+        with mock.patch.object(checks_web, "fetch_url", side_effect=fake_fetch), mock.patch.object(
+            checks_web,
+            "_single_request",
+            return_value={
+                "error": None,
+                "status": 200,
+                "body": b"TRACE / HTTP/1.1\r\nHost: x\r\n\r\n",
+            },
+        ):
+            checks = _check_sensitive_paths(self.checklist, "http://127.0.0.1:9/", 1.0)
+        self.assertEqual(checks_by_id(checks)["WEB-TRACE-001"]["status"], "fail")
+
+    def test_tls13_network_error_is_unknown(self):
+        with mock.patch.object(checks_web.socket, "create_connection", side_effect=OSError("refused")):
+            self.assertIsNone(checks_web._check_tls13("127.0.0.1", 443, 1.0))
+        with mock.patch.object(checks_web.socket, "create_connection", side_effect=ssl.SSLError("protocol")):
+            self.assertFalse(checks_web._check_tls13("127.0.0.1", 443, 1.0))
 
     def test_legacy_tls_result_mapping(self):
         fake_ctx = mock.MagicMock()

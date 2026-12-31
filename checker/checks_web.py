@@ -533,7 +533,8 @@ def _check_legacy_tls(host: str, port: int, timeout: float) -> dict[str, str]:
         }
 
 
-def _check_tls13(host: str, port: int, timeout: float) -> bool:
+def _check_tls13(host: str, port: int, timeout: float) -> bool | None:
+    """True — TLS 1.3 согласован, False — сервер отклонил, None — не удалось проверить."""
     try:
         ctx = ssl.create_default_context()
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -541,8 +542,10 @@ def _check_tls13(host: str, port: int, timeout: float) -> bool:
         with socket.create_connection((host, port), timeout=min(timeout, 5.0)) as sock:
             with ctx.wrap_socket(sock, server_hostname=host):
                 return True
-    except (ssl.SSLError, OSError, ValueError):
+    except ssl.SSLError:
         return False
+    except (OSError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -716,9 +719,10 @@ def _is_ip_or_local(host: str) -> bool:
 
 
 def _spf_lookup_count(record: str) -> int:
+    # У механизмов SPF может быть квалификатор +, -, ~ или ? (+include:, ~a и т. п.).
     return len(
         re.findall(
-            r"(?i)(?<!\S)(?:include:|redirect=|exists:|ptr(?::|\b)|(?:a|mx)(?::|/|\b))",
+            r"(?i)(?<!\S)[+\-~?]?(?:include:|redirect=|exists:|ptr(?::|\b)|(?:a|mx)(?::|/|\b))",
             record,
         )
     )
@@ -756,6 +760,18 @@ def _check_security_txt(checklist: Checklist, base_url: str, timeout: float) -> 
         recommendation=analysis.get("recommendation", ""),
         item_hint="security.txt",
     )
+
+
+def _robots_path_is_sensitive(path: str) -> bool:
+    """Совпадение с служебным префиксом только по границе пути (/app, но не /apple-touch-icon)."""
+    for prefix in SENSITIVE_ROBOTS_PREFIXES:
+        if path == prefix:
+            return True
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            if rest[:1] in ("/", "?", "*", "$"):
+                return True
+    return False
 
 
 def _check_robots(checklist: Checklist, base_url: str, timeout: float) -> dict[str, Any]:
@@ -822,10 +838,8 @@ def _check_robots(checklist: Checklist, base_url: str, timeout: float) -> dict[s
         if not m:
             continue
         path = m.group(1).strip().lower()
-        for prefix in SENSITIVE_ROBOTS_PREFIXES:
-            if path.startswith(prefix) and path not in ("/", ""):
-                exposed.append(path)
-                break
+        if path not in ("/", "") and _robots_path_is_sensitive(path):
+            exposed.append(path)
     exposed = sorted(set(exposed))[:10]
     if exposed:
         return make_check(
@@ -915,11 +929,13 @@ def _check_sensitive_paths(
     marker = secrets.token_hex(6)
     baseline_url = urllib.parse.urljoin(base_url, f"/__checker_missing_{marker}")
     baseline = fetch_url(baseline_url, timeout=timeout, max_bytes=4096, follow_redirects=False)
+    baseline_error = baseline.get("error")
     baseline_status = baseline.get("status")
     baseline_body = baseline.get("body") or b""
     baseline_ct = (_header_first(baseline.get("headers") or [], "Content-Type") or "").lower()
 
     exposed: list[str] = []
+    unconfirmed: list[str] = []
     checked: list[str] = []
     errors: list[str] = []
     for path in SENSITIVE_PATHS:
@@ -943,7 +959,11 @@ def _check_sensitive_paths(
             and abs(len(body) - len(baseline_body)) < 64
         )
         if not same_as_baseline and not soft_html:
-            exposed.append(f"{path} (HTTP 200, {len(body)} байт)")
+            if baseline_error:
+                # Без ответа baseline нельзя отличить реальный файл от catch-all/SPA-заглушки.
+                unconfirmed.append(f"{path} (HTTP 200, {len(body)} байт)")
+            else:
+                exposed.append(f"{path} (HTTP 200, {len(body)} байт)")
     if exposed:
         checks.append(
             make_check(
@@ -957,6 +977,30 @@ def _check_sensitive_paths(
                 + "; ".join(exposed)
                 + ". Содержимое не сохранялось.",
                 recommendation="Закрыть доступ в nginx и приложении, удалить/переместить файлы, ротировать возможные секреты, проверить логи.",
+                item_hint="Чувствительные пути",
+            )
+        )
+    elif unconfirmed:
+        detail = (
+            "Baseline-запрос к отсутствующему пути не выполнен"
+            + (f" ({baseline_error})" if baseline_error else "")
+            + ", поэтому HTTP 200 нельзя однозначно отнести к реальному файлу или к catch-all/SPA-заглушке. "
+            + "HTTP 200 получен на: "
+            + "; ".join(unconfirmed)
+            + ". Содержимое не сохранялось."
+        )
+        if errors:
+            detail += " Ошибки запросов: " + "; ".join(errors)[:300]
+        checks.append(
+            make_check(
+                checklist=checklist,
+                check_id="WEB-SENSITIVE-PATHS-001",
+                section=14,
+                title="Чувствительные пути недоступны снаружи",
+                status="error",
+                severity="medium",
+                evidence=detail,
+                recommendation="Повторить проверку при доступном сайте; проверить указанные пути вручную.",
                 item_hint="Чувствительные пути",
             )
         )
@@ -1020,7 +1064,9 @@ def _check_sensitive_paths(
                 item_hint="TRACE",
             )
         )
-    elif step.get("status") == 200:
+    elif step.get("status") == 200 and re.search(
+        rb"(?m)^TRACE\s+\S+\s+HTTP/\d", step.get("body") or b""
+    ):
         checks.append(
             make_check(
                 checklist=checklist,
@@ -1029,8 +1075,25 @@ def _check_sensitive_paths(
                 title="HTTP-метод TRACE отключён",
                 status="fail",
                 severity="medium",
-                evidence="Сервер ответил HTTP 200 на метод TRACE.",
+                evidence="Сервер ответил HTTP 200 на метод TRACE и вернул эхо запроса.",
                 recommendation="Отключить TRACE (в nginx или приложении).",
+                item_hint="TRACE",
+            )
+        )
+    elif step.get("status") == 200:
+        checks.append(
+            make_check(
+                checklist=checklist,
+                check_id="WEB-TRACE-001",
+                section=14,
+                title="HTTP-метод TRACE отключён",
+                status="manual",
+                severity="low",
+                evidence=(
+                    "Сервер ответил HTTP 200 на метод TRACE, но в ответе нет эха запроса "
+                    "(вероятно, catch-all-обработчик). Проверить вручную, включён ли TRACE."
+                ),
+                recommendation="Проверить в nginx/приложении, что TRACE отключён (405/501), а catch-all не принимает любые методы.",
                 item_hint="TRACE",
             )
         )
@@ -1796,6 +1859,9 @@ def run_web_checks(
     final_scheme = final_parsed.scheme.lower()
     final_host = final_parsed.hostname or host
     final_port = final_parsed.port or (443 if final_scheme == "https" else 80)
+    # Активные проверки идут по итоговому origin: иначе http:// с редиректом на https
+    # давал бы ложный pass (301 на каждый путь вместо проверки HTTPS-хоста).
+    final_base_url = urllib.parse.urlunsplit((final_scheme, final_parsed.netloc, "/", "", ""))
     headers: list[tuple[str, str]] = main["headers"]
     status = main["status"]
     history = main.get("history") or []
@@ -1893,6 +1959,18 @@ def run_web_checks(
             ]
         )
         tls13 = _check_tls13(final_host, final_port, timeout)
+        if tls13 is True:
+            tls13_status = "pass"
+            tls13_evidence = "TLS 1.3 поддерживается."
+            tls13_recommendation = ""
+        elif tls13 is False:
+            tls13_status = "warn"
+            tls13_evidence = "TLS 1.3 не согласован (не критично, если TLS 1.2 настроен безопасно)."
+            tls13_recommendation = "По возможности включить TLS 1.3 в nginx/ОС."
+        else:
+            tls13_status = "manual"
+            tls13_evidence = "TLS 1.3 не проверен: не удалось установить соединение (сетевая ошибка или таймаут)."
+            tls13_recommendation = "Повторить проверку TLS 1.3 при доступном сайте."
         emit(
             [
                 make_check(
@@ -1900,12 +1978,10 @@ def run_web_checks(
                     check_id="WEB-TLS-003",
                     section=11,
                     title="Поддержка TLS 1.3",
-                    status="pass" if tls13 else "warn",
+                    status=tls13_status,
                     severity="low",
-                    evidence="TLS 1.3 поддерживается."
-                    if tls13
-                    else "TLS 1.3 не согласован (не критично, если TLS 1.2 настроен безопасно).",
-                    recommendation="" if tls13 else "По возможности включить TLS 1.3 в nginx/ОС.",
+                    evidence=tls13_evidence,
+                    recommendation=tls13_recommendation,
                     item_id="S11-I20",
                 )
             ]
@@ -2252,7 +2328,7 @@ def run_web_checks(
 
     # --- 8. Активные проверки ---
     if active_checks:
-        emit(_check_sensitive_paths(checklist, base_url, timeout))
+        emit(_check_sensitive_paths(checklist, final_base_url, timeout))
     else:
         emit(
             [

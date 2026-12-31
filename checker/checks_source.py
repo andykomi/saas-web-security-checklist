@@ -574,9 +574,13 @@ def validate_source_dir(source_dir: str | Path) -> Path:
         raise ValueError("Каталог исходников не указан")
     if len(raw) > 1024:
         raise ValueError("Путь к исходникам слишком длинный")
-    if raw.startswith(("\\\\", "//")):
+    # UNC-путь в Windows — два разделителя в любом сочетании: \\, //, /\ и \/.
+    # Проверяем до Path(), чтобы не обратиться к сети при exists()/is_dir().
+    if re.match(r"^[\\/]{2}", raw):
         raise ValueError("Сетевые (UNC) пути к исходникам не поддерживаются")
     path = Path(raw).expanduser()
+    if path.drive.startswith(("\\\\", "//")):
+        raise ValueError("Сетевые (UNC) пути к исходникам не поддерживаются")
     if not path.exists() or not path.is_dir():
         raise ValueError("Каталог исходников не найден или не является каталогом")
     return path.resolve()

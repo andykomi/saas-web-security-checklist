@@ -145,7 +145,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        # Не ждём завершения текущего аудита: отменяем очередь и выходим сразу.
+        # Отменяем задачи в очереди. Уже выполняющийся аудит не прерывается:
+        # ThreadPoolExecutor не умеет остановить поток, и интерпретатор
+        # дождётся его завершения при выходе (wait=False не делает поток daemon).
         executor = app.extensions.get("checker_executor")
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
