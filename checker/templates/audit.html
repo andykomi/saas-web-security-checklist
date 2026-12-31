@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Аудит {{ audit_id }} — SaaS Web Security Checklist</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body data-page="audit" data-audit-id="{{ audit_id }}">
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/">SaaS Web Security Checklist</a>
+      <a class="back-link" href="/">← Все проверки</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero compact">
+      <p class="eyebrow">Аудит</p>
+      <h1 id="audit-title" class="mono break">…</h1>
+      <p class="muted" id="audit-target"></p>
+      <p class="status-line" id="audit-status-line" role="status" aria-live="polite">Загрузка…</p>
+      <div class="progress-wrap" id="progress-wrap">
+        <progress id="audit-progress" max="100" value="0">0%</progress>
+        <span class="small muted" id="audit-progress-label">Подготовка</span>
+      </div>
+      <p class="notice error" id="audit-error" hidden></p>
+    </section>
+
+    <section class="card" id="meta-card" hidden>
+      <h2>Параметры проверки</h2>
+      <dl class="meta-grid">
+        <div><dt>Создан (UTC)</dt><dd id="meta-created">—</dd></div>
+        <div><dt>Длительность</dt><dd id="meta-duration">—</dd></div>
+        <div><dt>Режим</dt><dd id="meta-mode">—</dd></div>
+        <div><dt>Чек-лист</dt><dd id="meta-checklist">—</dd></div>
+        <div><dt>Исходники</dt><dd id="meta-source">—</dd></div>
+        <div><dt>Инструмент</dt><dd id="meta-tool">—</dd></div>
+      </dl>
+      <div class="report-links" id="report-links" hidden>
+        <a class="button primary" id="download-md" href="#">Скачать отчёт Markdown</a>
+        <a class="button" id="download-json" href="#">Скачать отчёт JSON</a>
+      </div>
+    </section>
+
+    <section class="summary-grid" id="summary-grid" hidden aria-label="Сводка">
+      <article class="stat"><span class="stat-value" id="sum-total">0</span><span class="stat-label">Всего проверок</span></article>
+      <article class="stat stat-ok"><span class="stat-value" id="sum-pass">0</span><span class="stat-label">Пройдено</span></article>
+      <article class="stat stat-fail"><span class="stat-value" id="sum-fail">0</span><span class="stat-label">Замечания</span></article>
+      <article class="stat stat-warn"><span class="stat-value" id="sum-warn">0</span><span class="stat-label">Предупреждения</span></article>
+      <article class="stat"><span class="stat-value" id="sum-manual">0</span><span class="stat-label">Вручную</span></article>
+      <article class="stat"><span class="stat-value" id="sum-error">0</span><span class="stat-label">Ошибки проверок</span></article>
+    </section>
+
+    <section class="card" id="coverage-card" hidden>
+      <h2>Покрытие чек-листа</h2>
+      <p id="coverage-summary" class="muted"></p>
+      <div id="coverage-details" class="coverage-details"></div>
+    </section>
+
+    <section class="card" id="findings-card" hidden>
+      <div class="section-head">
+        <h2>Замечания и предупреждения</h2>
+        <span class="badge" id="findings-count">0</span>
+      </div>
+      <p class="muted small" id="findings-empty" hidden>Замечаний и предупреждений по автоматическим проверкам нет.</p>
+      <div id="findings-list" class="findings"></div>
+    </section>
+
+    <section class="card" id="errors-card" hidden>
+      <h2>Ошибки выполнения проверок</h2>
+      <div id="errors-list" class="findings"></div>
+    </section>
+
+    <section class="card" id="manual-card" hidden>
+      <h2>Требуют ручной проверки</h2>
+      <p class="muted small">Автоматические проверки не закрывают эти пункты. Пройдите по ним вручную по CHECKLIST.md.</p>
+      <div id="manual-list" class="manual-list"></div>
+    </section>
+
+    <section class="card" id="passed-card" hidden>
+      <details>
+        <summary><span class="h2-like">Пройденные проверки</span> <span class="badge" id="passed-count">0</span></summary>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr><th scope="col">ID</th><th scope="col">Раздел</th><th scope="col">Проверка</th><th scope="col">Доказательство</th></tr>
+            </thead>
+            <tbody id="passed-body"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <section class="card small-print" id="disclaimer-card" hidden>
+      <h2>Ограничения</h2>
+      <p id="disclaimer-text"></p>
+    </section>
+  </main>
+
+  <footer class="wrap footer small muted">
+    Локальный сервис · данные не покидают этот компьютер, кроме сетевых запросов к проверяемому сайту и DoH-резолверу.
+  </footer>
+</body>
+</html>

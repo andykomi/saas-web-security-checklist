@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>SaaS Web Security Checklist — локальная проверка сайта</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body data-page="index">
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/">SaaS Web Security Checklist</a>
+      <span class="muted small">локальный аудит · v{{ version }}</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <h1>Проверка самописного сайта по чек-листу</h1>
+      <p class="lead">
+        Пассивный анализ периметра (HTTPS, TLS, заголовки, cookie, CORS, DNS/почта,
+        robots.txt, security.txt), статический анализ исходников и явный список
+        пунктов, которые остаются на ручную проверку.
+      </p>
+      <p class="notice" id="meta-disclaimer">
+        Сервис работает только на этом компьютере и не заменяет аудит и сертификацию.
+        Отчёты содержат данные проверяемого сайта — не публикуйте их без согласия владельца.
+      </p>
+      <p class="muted small" id="meta-line">Загрузка сведений о чек-листе…</p>
+    </section>
+
+    <section class="card" aria-labelledby="form-title">
+      <h2 id="form-title">Новая проверка</h2>
+      <form id="audit-form" novalidate autocomplete="off">
+        <div class="field">
+          <label for="url">URL сайта <span class="req">*</span></label>
+          <input id="url" name="url" type="url" inputmode="url" maxlength="2048" required
+                 placeholder="https://example.com/" spellcheck="false">
+          <p class="hint">Только http:// или https://. Учётные данные в URL и служебные адреса метаданных запрещены.</p>
+        </div>
+
+        <div class="field">
+          <label for="source_dir">Каталог исходников сайта <span class="muted">(необязательно)</span></label>
+          <input id="source_dir" name="source_dir" type="text" maxlength="1024" spellcheck="false"
+                 placeholder="G:\path\to\site или /home/user/site">
+          <p class="hint">
+            Локальный путь к копии кода. Файлы читаются только для статического анализа:
+            секреты не выводятся, содержимое не отправляется в сеть. Для внешнего сайта
+            без исходников этапы раздела «исходники» останутся ручными.
+          </p>
+        </div>
+
+        <div class="field field-narrow">
+          <label for="timeout">Таймаут сетевых запросов, секунд</label>
+          <input id="timeout" name="timeout" type="number" min="3" max="30" step="1" value="8">
+          <p class="hint">От 3 до 30 секунд. Влияет на скорость проверки и ожидание ответа сервера.</p>
+        </div>
+
+        <fieldset class="checks">
+          <legend>Режим проверки</legend>
+          <label class="check">
+            <input id="active" name="active" type="checkbox">
+            <span>
+              <strong>Активные проверки периметра</strong><br>
+              <span class="hint">Несколько стандартных путей (<code>/.env</code>, <code>/.git/HEAD</code>,
+              <code>/server-status</code>) и метод TRACE. Без эксплуатации уязвимостей.</span>
+            </span>
+          </label>
+          <label class="check">
+            <input id="authorized" name="authorized" type="checkbox" disabled>
+            <span>
+              <strong>Подтверждаю, что у меня есть право проверять этот сайт</strong><br>
+              <span class="hint">Обязательно для активных проверок: только свой сайт или наличие
+              письменного разрешения владельца инфраструктуры.</span>
+            </span>
+          </label>
+        </fieldset>
+
+        <div class="actions">
+          <button id="submit-btn" type="submit" class="button primary">Запустить проверку</button>
+          <span id="form-status" class="status-line" role="status" aria-live="polite"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="history-title">
+      <div class="section-head">
+        <h2 id="history-title">Проверки</h2>
+        <button id="refresh-btn" type="button" class="button ghost">Обновить</button>
+      </div>
+      <p class="muted small" id="history-empty" hidden>Проверок пока нет.</p>
+      <div class="table-wrap">
+        <table id="audits-table" class="table" hidden>
+          <thead>
+            <tr>
+              <th scope="col">Создан (UTC)</th>
+              <th scope="col">Цель</th>
+              <th scope="col">Режим</th>
+              <th scope="col">Статус</th>
+              <th scope="col">Итог</th>
+              <th scope="col">Отчёт</th>
+            </tr>
+          </thead>
+          <tbody id="audits-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card small-print">
+      <h2>Что проверяется и чего нет</h2>
+      <ul>
+        <li>Пассивно: HTTPS-сертификат и TLS, редиректы, HSTS, CSP, X-Content-Type-Options,
+            X-Frame-Options/frame-ancestors, Referrer-Policy, Permissions-Policy, COOP/CORP,
+            атрибуты Set-Cookie, CORS, robots.txt, security.txt (RFC 9116), DNS/почта
+            (SPF, DMARC, CAA, DNSSEC, MTA-STS, TLS-RPT), утечки версий ПО.</li>
+        <li>По исходникам: опасные конструкции (SQL-конкатенация, eval/exec, shell=True,
+            небезопасная десериализация, XSS-паттерны, отключённая проверка TLS, debug и
+            привязка к 0.0.0.0), секреты и чувствительные файлы, закрепление зависимостей
+            и действий CI, базовые директивы nginx.</li>
+        <li>Вручную: всё, что нельзя достоверно проверить снаружи и статически, — логика
+            доступа и арендаторов, лимиты и платежи, загрузка файлов, бэкапы, мониторинг,
+            комплаенс, процессы реагирования. Такие пункты явно перечислены в отчёте.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="wrap footer small muted">
+    Локальный сервис. Отчёты хранятся в каталоге данных на этом компьютере.
+  </footer>
+</body>
+</html>

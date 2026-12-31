@@ -2,13 +2,18 @@
 reports/
 scans/
 private/
+checker_data/
 *.private.md
 *.local.md
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 
 # Секреты и локальное окружение
 .env
 .env.*
 *.key
+*.pem
 
 # Служебное
 *.log
@@ -17,3 +22,6 @@ private/
 Thumbs.db
 .venv/
 __pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/

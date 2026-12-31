@@ -25,8 +25,95 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 | [`templates/INCIDENT-RUNBOOK.md`](templates/INCIDENT-RUNBOOK.md) | Runbook реагирования на инциденты, уведомлений и postmortem |
 | [`templates/RELIABILITY-REVIEW.md`](templates/RELIABILITY-REVIEW.md) | Обзор надёжности: SLI/SLO, отказы, бэкапы, RTO/RPO, учения |
 | [`SECURITY.md`](SECURITY.md) | Как сообщить о проблеме в чек-листе или шаблонах |
+| [`checker/`](checker/) | Локальный сервис проверки сайта по чек-листу (Flask + SQLite + CLI) |
+| [`requirements.txt`](requirements.txt) | Зависимость сервиса: Flask (закреплена точная версия) |
+| [`tests/`](tests/) | Автотесты сервиса (stdlib `unittest`, без внешней сети) |
 | [`LICENSE`](LICENSE), [`LICENSE-TEXT`](LICENSE-TEXT) | Apache-2.0 для шаблонов и материалов; CC BY 4.0 для текста |
 | [`NOTICE`](NOTICE) | Атрибуция и оговорки |
+
+## Локальный сервис проверки
+
+В репозитории есть локальный инструмент `checker/`, который проверяет сайт по этому
+чек-листу: пассивно анализирует внешний периметр, статически — исходники (если передать
+каталог) и явно перечисляет пункты, оставшиеся на ручную проверку. Сервис работает
+только на этом компьютере (по умолчанию `127.0.0.1`), отчёты и база аудитов лежат
+в `checker_data/` и в публичный репозиторий не коммитятся.
+
+```powershell
+python -m pip install -r requirements.txt
+python -m checker serve                 # http://127.0.0.1:8765/
+python -m checker checklist             # сведения о чек-листе
+python -m checker audit --url https://example.com/ --format md --out reports/example.md
+```
+
+Что делает:
+
+- **Периметр (пассивно, без эксплуатации):** доступность и редиректы, HTTPS и срок
+  сертификата, устаревшие TLS 1.0/1.1, TLS 1.3, HSTS (разбор и `preload`-условия),
+  CSP (строгость директив, `unsafe-inline`, широкие источники, nonce/hash), X-Content-Type-Options,
+  X-Frame-Options/frame-ancestors, Referrer-Policy, Permissions-Policy, COOP/CORP,
+  атрибуты `Set-Cookie` (`Secure`, `HttpOnly`, `SameSite`, префиксы `__Host-`/`__Secure-`),
+  CORS, `robots.txt` (не перечисляет ли служебные пути), `/.well-known/security.txt`
+  по RFC 9116, заголовки `Server`/`X-Powered-By`. DNS через DoH: SPF (число DNS-lookup),
+  DMARC (`pct`, `sp`, `rua`), CAA, DNSSEC (AD-бит), MTA-STS, TLS-RPT. Часть DNS-проверок
+  без DoH честно помечается «вручную».
+- **Периметр (активно, только с подтверждением авторизации):** наличие стандартных
+  чувствительных путей `/.env`, `/.git/HEAD`, `/server-status` (сравнение с soft-404)
+  и метод `TRACE`. Содержимое ответов не читается и не выводится — только факт наличия.
+- **Исходники (`--source DIR`):** ограниченный обход дерева (лимиты на число и размер
+  файлов, пропуск бинарных, минифицированных, `.git`, `node_modules`, venv), 19 правил
+  по опасным конструкциям (SQL-конкатенация, `shell=True`, `eval`/`exec`, `pickle`/`yaml.load`,
+  `|safe`/`autoescape=False`/`render_template_string`, `innerHTML`, открытый редирект,
+  `verify=False`, небезопасные cookie, debug Flask, `0.0.0.0`, CORS `*`, `alg=none`,
+  токены в `localStorage`, слабая криптография), 8 шаблонов секретов + эвристика
+  по имени переменной с порогом энтропии, проверка `.env`/ключей/дампов, `.gitignore`,
+  `MAX_CONTENT_LENGTH`, заголовков в приложении, закрепления зависимостей, действий CI
+  по полному SHA, базовых директив nginx. **Значения секретов в отчёт не попадают**
+  (только `файл:строка`), содержимое `.env`/ключей не читается.
+- **Отчёт:** Markdown и JSON, разделы «Сводка», «Покрытие чек-листа» (сколько пунктов
+  сопоставлено, сколько автоматически оценено, сколько осталось вручную и какие разделы
+  только ручные), «Замечания и предупреждения» по важности, «Ошибки выполнения проверок»,
+  «Требуют ручной проверки», «Пройденные проверки». Каждая проверка по возможности
+  привязана к конкретному пункту `CHECKLIST.md` (`S<section>-I<item>`); если пункт
+  не сопоставлен — это явно указано. Динамический текст в Markdown экранируется.
+- **Веб-интерфейс:** форма запуска, история проверок, страница аудита с прогрессом и
+  скачиванием отчётов. Строгий CSP (`default-src 'none'`, только собственные JS/CSS,
+  без inline), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `COOP`/`CORP`, `Cache-Control: no-store`.
+- **Защита локального сервиса:** привязка к `127.0.0.1` (иной адрес — только явным
+  `--allow-non-loopback`), allowlist `Host`, для POST обязательны `X-Requested-With`,
+  `Content-Type: application/json` и совпадающий `Origin`/`Referer`, ограничение размера
+  тела запроса (64 КБ), очередь на 8 заданий и 2 рабочих потока с `429`/`Retry-After`,
+  таймаут 3–30 с, запрет URL с учётными данными и хостов/адресов метаданных и
+  link-local диапазонов, нормализация URL (query и fragment не сохраняются), `debug=False`.
+
+Активные проверки выполняются **только** при одновременном `--active --authorized`
+(в API — `"active": true, "authorized": true`). Подтверждать авторизацию можно только
+для своего сайта или при наличии письменного разрешения владельца инфраструктуры.
+Инструмент не эксплуатирует уязвимости, не подбирает пароли и не обходит защиту.
+
+Что важно понимать:
+
+- Автоматические проверки покрывают часть из 260 пунктов чек-листа; остальное —
+  ручная проверка (авторизация, мультитенантность, логика доступа, лимиты, загрузка
+  файлов, платежи, бэкапы, мониторинг, комплаенс). Отчёт не является сертификацией,
+  аудиторским заключением или гарантией отсутствия уязвимостей.
+- Результаты конкретного сайта (домены, IP, заголовки, находки) — приватные данные
+  владельца сайта; не коммитьте `reports/` и `checker_data/` в публичный репозиторий.
+- Статический анализ эвристический (regex), а не полноценный SAST/taint-анализ;
+  возможны ложные срабатывания и пропуски.
+- Внешние идеи и наборы проверок сверены с открытыми проектами: MDN HTTP Observatory
+  (MPL-2.0; преемник mozilla/http-observatory), OWASP Secure Headers Project (Apache-2.0),
+  Internet.nl (Apache-2.0), web-check (MIT), PyCQA Bandit (Apache-2.0), gitleaks (MIT).
+  Код сервиса самостоятельный, сторонние библиотеки и фрагменты кода не копировались.
+
+Запуск тестов:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Тесты поднимают локальные HTTP-серверы на `127.0.0.1` и не обращаются во внешнюю сеть.
 
 Основа чек-листа — международный опыт:
 
@@ -94,8 +181,8 @@ pwsh -File "<путь-к-каркасу>\tools\bootstrap.ps1" -Project "<пут�
 
 ## Лицензии
 
-- Шаблоны (`templates/`), служебные материалы и код (если появится) — Apache License 2.0,
-  см. [`LICENSE`](LICENSE).
+- Шаблоны (`templates/`), служебные материалы, код сервиса (`checker/`, `tests/`) —
+  Apache License 2.0, см. [`LICENSE`](LICENSE).
 - Текстовая документация (`CHECKLIST.md`, `REFERENCES.md`, `README.md`, `SECURITY.md`,
   `NOTICE`) — Creative Commons Attribution 4.0 International (CC BY 4.0),
   см. [`LICENSE-TEXT`](LICENSE-TEXT) и [`NOTICE`](NOTICE).
