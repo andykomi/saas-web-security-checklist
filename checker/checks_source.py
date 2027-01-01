@@ -1009,7 +1009,7 @@ def run_source_checks(
                 severity="medium",
                 evidence="Исходный код приложения не найден — проверить, что заголовки выставляются приложением, а не только nginx.",
                 recommendation="Выставлять CSP, X-Content-Type-Options, X-Frame-Options/frame-ancestors, Referrer-Policy в приложении (after_request/middleware).",
-                item_hint="Заголовки ставятся в приложении",
+                item_hint="Заголовки безопасности ставятся в приложении",
             )
         )
     else:
@@ -1028,7 +1028,7 @@ def run_source_checks(
                     status="pass",
                     severity="medium",
                     evidence="В коде приложения найдены CSP, X-Content-Type-Options и X-Frame-Options/frame-ancestors.",
-                    item_hint="Заголовки ставятся в приложении",
+                    item_hint="Заголовки безопасности ставятся в приложении",
                 )
             )
         else:
@@ -1043,7 +1043,7 @@ def run_source_checks(
                     severity="medium",
                     evidence="В коде приложения не найдены: " + ", ".join(missing) + ".",
                     recommendation="Выставлять заголовки централизованно в приложении (after_request/middleware), чтобы они работали и без nginx; не дублировать в nginx.",
-                    item_hint="Заголовки ставятся в приложении",
+                    item_hint="Заголовки безопасности ставятся в приложении",
                 )
             )
 
