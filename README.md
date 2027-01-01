@@ -26,12 +26,34 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 | [`templates/NEGATIVE-TESTS.md`](templates/NEGATIVE-TESTS.md) | Шаблон покрытия обязательных негативных тестов (раздел 17) |
 | [`templates/INCIDENT-RUNBOOK.md`](templates/INCIDENT-RUNBOOK.md) | Runbook реагирования на инциденты, уведомлений и postmortem |
 | [`templates/RELIABILITY-REVIEW.md`](templates/RELIABILITY-REVIEW.md) | Обзор надёжности: SLI/SLO, отказы, бэкапы, RTO/RPO, учения |
+| [`tools/vps-acceptance.sh`](tools/vps-acceptance.sh) | Приёмка нового VPS (профиль FirstByte): публичные страницы провайдера, проверки по SSH (ОС, cloud-init, KVM, IPv6, SSH, firewall, порты), TLS и заголовки по URL |
 | [`SECURITY.md`](SECURITY.md) | Как сообщить о проблеме в чек-листе, шаблонах или сервисе `checker/` |
 | [`checker/`](checker/) | Локальный сервис проверки сайта по чек-листу (Flask + SQLite + CLI) |
 | [`requirements.txt`](requirements.txt) | Зависимость сервиса: Flask (закреплена точная версия; нужен Python 3.10+) |
 | [`tests/`](tests/) | Автотесты сервиса (stdlib `unittest`, без внешней сети) |
 | [`LICENSE`](LICENSE), [`LICENSE-TEXT`](LICENSE-TEXT) | Apache-2.0 для шаблонов и материалов; CC BY 4.0 для текста |
 | [`NOTICE`](NOTICE) | Атрибуция и оговорки |
+
+## Приёмка нового VPS (FirstByte)
+
+Скрипт `tools/vps-acceptance.sh` проверяет VPS до оплаты длительного периода:
+
+```bash
+bash tools/vps-acceptance.sh precheck
+bash tools/vps-acceptance.sh remote deploy@203.0.113.10 --url https://sub.example.ru/
+```
+
+- `precheck` — только публичные страницы FirstByte: KVM, Ubuntu/Debian, свой ISO, IPv6,
+  Backup FTP, площадка в Москве, срок аренды и наличие API. Ничего не заказывает.
+- `remote` — проверки по SSH: ОС и версия, `cloud-init`, KVM, глобальный IPv6, открытые
+  порты и БД, `sshd_config` (root/пароли/ключи), firewall, автообновления.
+- `--url` — TLS 1.2/1.3, редирект HTTP→HTTPS, HSTS, CSP и заголовки безопасности.
+- `all` — выполнить `precheck` + `remote` + `--url` за один запуск.
+
+`precheck` не заменяет проверку на арендованном VPS: свежесть образа, реальный KVM,
+cloud-init, нативный IPv6, rescue/snapshot/ISO и Backup FTP подтверждаются только после
+покупки. У FirstByte минимальный срок аренды — 1 месяц, поэтому берите 1 месяц на
+приёмку, а не год.
 
 ## Локальный сервис проверки
 
