@@ -259,10 +259,23 @@ def _cmd_checklist(args: argparse.Namespace) -> int:
         )
         return 0
     print(f"SaaS Web Security Checklist v{checklist.version} (дата: {checklist.date or 'н/д'})")
-    print(f"Разделов: {len(checklist.sections)}, пунктов: {checklist.total_items}")
+    level_counts = checklist.level_counts()
+    print(
+        f"Разделов: {len(checklist.sections)}, пунктов: {checklist.total_items} "
+        f"(MVP: {level_counts['MVP']}, Growth: {level_counts['Growth']}"
+        + (f", без метки: {level_counts['unlabeled']}" if level_counts["unlabeled"] else "")
+        + ")"
+    )
     print()
     for section in checklist.sections:
-        print(f"{section.number:>2}. {section.title} — пунктов: {len(section.items)}")
+        section_levels = {level: 0 for level in ("MVP", "Growth")}
+        for item in section.items:
+            if item.level in section_levels:
+                section_levels[item.level] += 1
+        print(
+            f"{section.number:>2}. {section.title} — пунктов: {len(section.items)} "
+            f"(MVP: {section_levels['MVP']}, Growth: {section_levels['Growth']})"
+        )
     print()
     print("Автоматические проверки покрывают часть пунктов; остальные требуют ручной проверки.")
     return 0

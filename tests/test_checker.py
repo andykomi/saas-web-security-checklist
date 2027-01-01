@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import socket
@@ -45,7 +46,7 @@ from checker.checks_web import (
 )
 from checker.config import MAX_PENDING_JOBS
 from checker.engine import run_audit
-from checker.models import make_check
+from checker.models import make_check, summarize
 from checker.report import build_json, build_markdown
 from checker.store import AuditStore, new_audit_id
 from checker.web import create_app
@@ -176,6 +177,7 @@ class TestChecklist(unittest.TestCase):
         self.assertIsNone(checklist.find_item(14, "нет такого пункта"))
         summary = checklist.summary()
         self.assertEqual(summary["items"], 276)
+        self.assertEqual(summary["levels"], {"MVP": 209, "Growth": 67, "unlabeled": 0})
         self.assertEqual(len(checklist.sections_meta()), 23)
 
     def test_checklist_items_have_levels(self):
@@ -184,12 +186,60 @@ class TestChecklist(unittest.TestCase):
         self.assertEqual(len(items), 276)
         for item in items:
             with self.subTest(item=item.id):
-                self.assertTrue(
-                    item.text.startswith("[MVP] ") or item.text.startswith("[Growth] "),
-                    item.text[:40],
-                )
-        growth = sum(item.text.startswith("[Growth] ") for item in items)
+                self.assertIn(item.level, ("MVP", "Growth"))
+                self.assertFalse(item.text.startswith("["), item.text[:40])
+        growth = sum(item.level == "Growth" for item in items)
         self.assertEqual(growth, 67)
+        self.assertEqual(checklist.find_item(11, "HTTPS обязателен").level, "MVP")
+        self.assertEqual(
+            checklist.find_item(11, "Внешний WAF/защита периметра").level, "Growth"
+        )
+        self.assertEqual(sum(s["levels"]["Growth"] for s in checklist.sections_meta()), 67)
+
+    def test_checker_literal_item_references_resolve(self):
+        checklist = Checklist.load()
+        files = (
+            REPO_ROOT / "checker" / "checks_web.py",
+            REPO_ROOT / "checker" / "checks_source.py",
+            REPO_ROOT / "checker" / "engine.py",
+        )
+        checked = 0
+        for path in files:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = (
+                    func.id
+                    if isinstance(func, ast.Name)
+                    else func.attr
+                    if isinstance(func, ast.Attribute)
+                    else ""
+                )
+                if name != "make_check":
+                    continue
+                kwargs = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+                item_id = kwargs.get("item_id")
+                if isinstance(item_id, ast.Constant) and isinstance(item_id.value, str):
+                    with self.subTest(file=path.name, line=node.lineno, item_id=item_id.value):
+                        self.assertIsNotNone(checklist.get_item(item_id.value))
+                    checked += 1
+                hint = kwargs.get("item_hint")
+                section = kwargs.get("section")
+                if (
+                    isinstance(hint, ast.Constant)
+                    and isinstance(hint.value, str)
+                    and isinstance(section, ast.Constant)
+                    and isinstance(section.value, int)
+                ):
+                    with self.subTest(file=path.name, line=node.lineno, hint=hint.value):
+                        self.assertIsNotNone(
+                            checklist.find_item(section.value, hint.value),
+                            f"{path.name}:{node.lineno}: {hint.value!r}",
+                        )
+                    checked += 1
+        self.assertGreater(checked, 50)
 
 
 class TestWebPolicy(unittest.TestCase):
@@ -964,6 +1014,40 @@ class TestWebChecksIntegration(unittest.TestCase):
         )
         self.assertEqual(check["item_id"], "S11-I01")
         self.assertEqual(check["item_text"], item.text)
+        self.assertEqual(check["item_level"], "MVP")
+        growth = make_check(
+            checklist=self.checklist,
+            check_id="TEST-002",
+            section=11,
+            title="WAF",
+            status="warn",
+            item_id="S11-I13",
+        )
+        self.assertEqual(growth["item_level"], "Growth")
+        unknown = make_check(
+            checklist=self.checklist,
+            check_id="TEST-003",
+            section=11,
+            title="Без пункта",
+            status="manual",
+        )
+        self.assertIsNone(unknown["item_level"])
+
+    def test_summarize_pass_rate_excludes_growth(self):
+        checks = [
+            {"status": "pass", "item_level": "MVP", "severity": "info"},
+            {"status": "fail", "item_level": "MVP", "severity": "high"},
+            {"status": "fail", "item_level": "Growth", "severity": "high"},
+            {"status": "manual", "item_level": "Growth", "severity": "info"},
+        ]
+        summary = summarize(checks, self.checklist)
+        self.assertEqual(summary["pass_rate_pct"], 50.0)
+        self.assertEqual(summary["pass_rate_all_pct"], 33.3)
+        self.assertEqual(summary["by_level"]["MVP"]["total"], 2)
+        self.assertEqual(summary["by_level"]["MVP"]["pass_rate_pct"], 50.0)
+        self.assertEqual(summary["by_level"]["Growth"]["total"], 2)
+        self.assertEqual(summary["by_level"]["Growth"]["fail"], 1)
+        self.assertEqual(summary["by_level"]["Growth"]["pass_rate_pct"], 0.0)
 
     def test_sensitive_paths_partial_errors_are_error(self):
         def fake_fetch(url, **kwargs):
@@ -1243,6 +1327,14 @@ class TestWebChecksIntegration(unittest.TestCase):
         self.assertGreater(coverage["items_referenced"], 0)
         self.assertGreater(coverage["items_automated"], 0)
         self.assertEqual(coverage["sections_total"], 23)
+        self.assertEqual(coverage["levels"]["MVP"]["items_total"], 209)
+        self.assertEqual(coverage["levels"]["Growth"]["items_total"], 67)
+        self.assertEqual(coverage["levels"]["unlabeled"]["items_total"], 0)
+        self.assertEqual(
+            sum(v["items_referenced"] for v in coverage["levels"].values()),
+            coverage["items_referenced"],
+        )
+        self.assertEqual(result["checklist"]["levels"], {"MVP": 209, "Growth": 67, "unlabeled": 0})
         self.assertIn(1, coverage["sections_manual_only"])
         self.assertIn(13, coverage["sections_manual_only"])
         manual_ids = {c["id"] for c in result["checks"] if c["status"] == "manual"}
@@ -1254,6 +1346,7 @@ class TestWebChecksIntegration(unittest.TestCase):
             if check["item_id"]:
                 item = self.checklist.get_item(check["item_id"])
                 self.assertIsNotNone(item, check["id"])
+                self.assertEqual(check["item_level"], item.level, check["id"])
                 self.assertTrue(check["item_id"].startswith(f"S{check['section']}-"), check["id"])
                 seen_item_ids.add(check["item_id"])
         self.assertEqual(coverage["items_referenced"], len(seen_item_ids))
@@ -1448,13 +1541,32 @@ class TestReport(unittest.TestCase):
             "source": {"provided": False},
             "options": {"timeout_seconds": 8.0, "active_checks": False, "authorized": False, "source_provided": False},
             "checklist": {"version": "1.2.0", "sections": 23, "items": 276},
-            "summary": {"total": 4, "pass": 1, "fail": 1, "warn": 0, "manual": 1, "error": 1, "pass_rate_pct": 50.0, "by_severity": {"high": 1}},
-            "coverage": {"items_total": 276, "items_referenced": 3, "items_automated": 2, "items_covered_pct": 1.2, "manual_items_remaining": 273, "sections_total": 23, "sections_with_automated_results": [5, 11], "sections_automated_count": 2, "sections_manual_only": [1, 2], "sections_manual_only_count": 2},
+            "summary": {
+                "total": 4, "pass": 1, "fail": 1, "warn": 0, "manual": 1, "error": 1,
+                "pass_rate_pct": 0.0, "pass_rate_all_pct": 50.0, "by_severity": {"high": 1},
+                "by_level": {
+                    "MVP": {"total": 1, "pass": 0, "fail": 1, "warn": 0, "manual": 0, "error": 0, "pass_rate_pct": 0.0},
+                    "Growth": {"total": 1, "pass": 1, "fail": 0, "warn": 0, "manual": 0, "error": 0, "pass_rate_pct": 100.0},
+                    "unlabeled": {"total": 2, "pass": 0, "fail": 0, "warn": 0, "manual": 1, "error": 1, "pass_rate_pct": None},
+                },
+            },
+            "coverage": {
+                "items_total": 276, "items_referenced": 3, "items_automated": 2, "items_covered_pct": 1.2,
+                "manual_items_remaining": 273, "sections_total": 23,
+                "sections_with_automated_results": [5, 11], "sections_automated_count": 2,
+                "sections_manual_only": [1, 2], "sections_manual_only_count": 2,
+                "levels": {
+                    "MVP": {"items_total": 209, "items_referenced": 2, "items_automated": 1, "manual_items_remaining": 207, "items_covered_pct": 1.0},
+                    "Growth": {"items_total": 67, "items_referenced": 1, "items_automated": 1, "manual_items_remaining": 66, "items_covered_pct": 1.5},
+                    "unlabeled": {"items_total": 0, "items_referenced": 0, "items_automated": 0, "manual_items_remaining": 0, "items_covered_pct": 0.0},
+                },
+            },
             "disclaimer": "Не является сертификацией.",
             "checks": [
                 {
                     "id": "WEB-X-001", "section": 5, "section_title": "XSS <headers>", "item_id": "S5-I03",
-                    "item_text": "CSP | unsafe-inline\nline2", "title": "CSP <script>alert(1)</script> | test",
+                    "item_text": "CSP | unsafe-inline\nline2", "item_level": "MVP",
+                    "title": "CSP <script>alert(1)</script> | test",
                     "status": "fail", "severity": "high", "automated": True,
                     "evidence": "Заголовок <img src=x onerror=alert(1)>\n## Fake heading | pipe",
                     "recommendation": "Включить CSP & проверить", "reference": "CHECKLIST.md",
@@ -1465,7 +1577,7 @@ class TestReport(unittest.TestCase):
                 },
                 {
                     "id": "WEB-Y-001", "section": 11, "section_title": "Веб-сервер", "item_id": "S11-I01",
-                    "item_text": "HTTPS", "title": "HTTPS pass", "status": "pass", "severity": "high",
+                    "item_text": "HTTPS", "item_level": "Growth", "title": "HTTPS pass", "status": "pass", "severity": "high",
                     "automated": True, "evidence": "ok | fine", "recommendation": "", "reference": "",
                 },
                 {
@@ -1502,6 +1614,10 @@ class TestReport(unittest.TestCase):
         self.assertIn("XSS &lt;headers&gt;", md)
         self.assertIn("Включить CSP &amp; проверить", md)
         self.assertIn("CSP | unsafe-inline line2", md)
+        self.assertIn("`[MVP]` S5-I03 — CSP | unsafe-inline line2", md)
+        self.assertIn("без `[Growth]`", md)
+        self.assertIn("По уровням: `[MVP]` — проверок 1", md)
+        self.assertIn("`[Growth]` — сопоставлено 1 из 67", md)
         self.assertIn("| Всего проверок | 4 |", md)
         self.assertIn("**Варианты исправления:**", md)
         self.assertIn("1. **Вариант &lt;b&gt;1&lt;/b&gt; &amp; проверить.**", md)
@@ -1680,6 +1796,7 @@ class TestWebApp(unittest.TestCase):
         self.assertEqual(meta["tool"]["version"], __version__)
         self.assertEqual(meta["checklist"]["items"], 276)
         self.assertEqual(meta["checklist"]["sections"], 23)
+        self.assertEqual(meta["checklist"]["levels"], {"MVP": 209, "Growth": 67, "unlabeled": 0})
         self.assertEqual(meta["limits"]["timeout_min"], 3.0)
         self.assertEqual(meta["limits"]["timeout_max"], 30.0)
         self.assertEqual(self.client.get("/healthz").get_json()["status"], "ok")
@@ -1973,10 +2090,13 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data["summary"]["version"], "1.2.0")
+        self.assertEqual(data["summary"]["levels"], {"MVP": 209, "Growth": 67, "unlabeled": 0})
         self.assertEqual(len(data["sections"]), 23)
+        self.assertEqual(sum(s["levels"]["Growth"] for s in data["sections"]), 67)
         result = self._run("checklist")
         self.assertEqual(result.returncode, 0)
         self.assertIn("SaaS Web Security Checklist v1.2.0", result.stdout)
+        self.assertIn("MVP: 209, Growth: 67", result.stdout)
 
     def test_active_without_authorization_rejected(self):
         result = self._run("audit", "--url", self.good_url, "--active", "--no-save")

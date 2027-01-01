@@ -73,12 +73,32 @@ def _coverage(checklist: Checklist, checks: list[dict[str, Any]]) -> dict[str, A
         s.number for s in checklist.sections if s.number not in automated_sections
     ]
     total_items = checklist.total_items
+    all_items = [item for section in checklist.sections for item in section.items]
+    levels: dict[str, dict[str, Any]] = {}
+    for key in ("MVP", "Growth", "unlabeled"):
+        if key == "unlabeled":
+            subset = [item for item in all_items if item.level not in ("MVP", "Growth")]
+        else:
+            subset = [item for item in all_items if item.level == key]
+        level_total = len(subset)
+        level_referenced = sum(1 for item in subset if item.id in referenced)
+        level_automated = sum(1 for item in subset if item.id in automated_items)
+        levels[key] = {
+            "items_total": level_total,
+            "items_referenced": level_referenced,
+            "items_automated": level_automated,
+            "manual_items_remaining": max(0, level_total - level_referenced),
+            "items_covered_pct": (
+                round(100.0 * level_referenced / level_total, 1) if level_total else 0.0
+            ),
+        }
     return {
         "items_total": total_items,
         "items_referenced": len(referenced),
         "items_automated": len(automated_items),
         "manual_items_remaining": max(0, total_items - len(referenced)),
         "items_covered_pct": round(100.0 * len(referenced) / total_items, 1) if total_items else 0.0,
+        "levels": levels,
         "sections_total": sections_total,
         "sections_with_automated_results": sorted(automated_sections),
         "sections_automated_count": len(automated_sections),

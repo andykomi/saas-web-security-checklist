@@ -105,6 +105,14 @@
     return "info";
   }
 
+  function levelBadgeClass(level) {
+    return level === "Growth" ? "warn" : "info";
+  }
+
+  function levelLabel(level) {
+    return level === "MVP" || level === "Growth" ? "[" + level + "]" : "";
+  }
+
   function shortResult(summary) {
     if (!summary) {
       return "—";
@@ -121,9 +129,12 @@
       var checklist = meta.checklist || {};
       var limits = meta.limits || {};
       if (line) {
+        var levels = checklist.levels || {};
         line.textContent =
           "Чек-лист v" + checklist.version + " · разделов: " + checklist.sections +
-          " · пунктов: " + checklist.items + " · таймаут " + limits.timeout_min + "–" + limits.timeout_max +
+          " · пунктов: " + checklist.items +
+          " (MVP: " + (levels.MVP || 0) + ", Growth: " + (levels.Growth || 0) + ")" +
+          " · таймаут " + limits.timeout_min + "–" + limits.timeout_max +
           " с · очередь: " + limits.max_pending_jobs + " · параллельных проверок: " + limits.max_workers;
       }
       var disclaimer = byId("meta-disclaimer");
@@ -344,6 +355,9 @@
     if (check.severity) {
       head.appendChild(el("span", "badge", SEVERITY_LABELS[check.severity] || check.severity));
     }
+    if (check.item_level) {
+      head.appendChild(el("span", "badge " + levelBadgeClass(check.item_level), levelLabel(check.item_level)));
+    }
     article.appendChild(head);
     article.appendChild(el("h3", null, check.title || check.id || "Проверка"));
     if (check.id) {
@@ -452,6 +466,10 @@
       }
       line.appendChild(el("span", "badge info", "вручную"));
       line.appendChild(document.createTextNode(" "));
+      if (check.item_level) {
+        line.appendChild(el("span", "badge " + levelBadgeClass(check.item_level), levelLabel(check.item_level)));
+        line.appendChild(document.createTextNode(" "));
+      }
       var title = check.title || "";
       if (check.item_id) {
         title += " · " + check.item_id;
@@ -534,6 +552,22 @@
       "Разделов с автоматическими результатами: " + (coverage.sections_automated_count || 0) +
       " из " + (coverage.sections_total || 0) + ".";
 
+    var levelsCoverage = coverage.levels || {};
+    var levelParts = [];
+    ["MVP", "Growth"].forEach(function (key) {
+      var stats = levelsCoverage[key];
+      if (!stats || !stats.items_total) {
+        return;
+      }
+      levelParts.push(
+        "[" + key + "] — сопоставлено " + (stats.items_referenced || 0) + " из " + stats.items_total +
+        " (" + (stats.items_covered_pct || 0) + "%), вручную осталось " + (stats.manual_items_remaining || 0)
+      );
+    });
+    if (levelParts.length > 0) {
+      summaryNode.textContent += " По уровням: " + levelParts.join("; ") + ".";
+    }
+
     var autoLine = el("div", "coverage-line");
     autoLine.appendChild(el("strong", null, "Разделы с авторезультатами:"));
     var autoChips = el("span", "chip-list");
@@ -573,7 +607,12 @@
         ? "Активные проверки (авторизация " + (target.authorized ? "подтверждена" : "не подтверждена") + ")"
         : "Только пассивные проверки (активные выключены)"
     );
-    setText("meta-checklist", "v" + checklist.version + " · разделов: " + checklist.sections + " · пунктов: " + checklist.items);
+    var checklistLevels = checklist.levels || {};
+    setText(
+      "meta-checklist",
+      "v" + checklist.version + " · разделов: " + checklist.sections + " · пунктов: " + checklist.items +
+      " (MVP: " + (checklistLevels.MVP || 0) + ", Growth: " + (checklistLevels.Growth || 0) + ")"
+    );
     if (source.provided) {
       var srcText = "просканировано файлов: " + (source.files_scanned || 0) + " из " + (source.files_total || 0);
       if (source.walk_truncated) {
