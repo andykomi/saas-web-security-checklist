@@ -74,7 +74,7 @@
 | [GDPR (Regulation (EU) 2016/679)](https://eur-lex.europa.eu/eli/reg/2016/679/oj) | Правовые основания, права субъектов, DPA, передачи, уведомление об утечке | 21 |
 | [ePrivacy Directive 2002/58/EC](https://eur-lex.europa.eu/eli/dir/2002/58/oj) | Cookie, согласие, конфиденциальность электронных коммуникаций | 21 |
 | [CCPA/CPRA (California)](https://cppa.ca.gov/) | Права потребителей Калифорнии, opt-out продажи/шеринга | 21 |
-| [COPPA (FTC)](https://www.ftc.gov/legal-library/browse/rules/childrens-online-privacy-protection-rule-coppa) | Приватность детей до 13 лет | 21 |
+| [COPPA (FTC)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312) | Приватность детей до 13 лет | 21 |
 | [PCI DSS v4.0.1](https://www.pcisecuritystandards.org/standards/pci-dss/) | Безопасность платёжных данных, минимизация области | 8, 21 |
 | ISO/IEC 27701 | Расширение системы менеджмента для приватности | 21, 23 |
 | AICPA SOC 2 (Trust Services Criteria) | Критерии для отчётов об услугах (Security, Availability, Confidentiality, Privacy, Processing Integrity) | 23 |

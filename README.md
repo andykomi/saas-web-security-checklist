@@ -5,6 +5,8 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 
 Проект — прикладной **baseline веб-безопасности и надёжности**, а не часть каркаса
 ГОСТ и не юридическая консультация. Версия чек-листа: 1.1.0 (2026-12-30).
+Локальный сервис `checker/` версионируется отдельно: его текущая версия — 1.0.0
+(`python -m checker --version`).
 
 > **Оговорки.** Чек-лист не заменяет оценку соответствия и не подтверждает
 > сертификацию по ГОСТ Р 56939-2024 (п. 4.4). Внешний скан проверяет только периметр
@@ -26,7 +28,7 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 | [`templates/RELIABILITY-REVIEW.md`](templates/RELIABILITY-REVIEW.md) | Обзор надёжности: SLI/SLO, отказы, бэкапы, RTO/RPO, учения |
 | [`SECURITY.md`](SECURITY.md) | Как сообщить о проблеме в чек-листе, шаблонах или сервисе `checker/` |
 | [`checker/`](checker/) | Локальный сервис проверки сайта по чек-листу (Flask + SQLite + CLI) |
-| [`requirements.txt`](requirements.txt) | Зависимость сервиса: Flask (закреплена точная версия) |
+| [`requirements.txt`](requirements.txt) | Зависимость сервиса: Flask (закреплена точная версия; нужен Python 3.9+) |
 | [`tests/`](tests/) | Автотесты сервиса (stdlib `unittest`, без внешней сети) |
 | [`LICENSE`](LICENSE), [`LICENSE-TEXT`](LICENSE-TEXT) | Apache-2.0 для шаблонов и материалов; CC BY 4.0 для текста |
 | [`NOTICE`](NOTICE) | Атрибуция и оговорки |
@@ -39,7 +41,8 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 сервис предлагает варианты исправления, а для ручных пунктов объясняет, почему проверка
 не выполнена автоматически, и предлагает способы её автоматизировать. Сервис работает
 только на этом компьютере (по умолчанию `127.0.0.1`), отчёты и база аудитов лежат
-в `checker_data/` и в публичный репозиторий не коммитятся.
+в `checker_data/` и в публичный репозиторий не коммитятся. Требуется Python 3.9 или новее
+(нижняя граница задана требованием Flask 3.1.3).
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -71,7 +74,7 @@ python -m checker audit --url https://example.com/ --format md --out reports/exa
   по опасным конструкциям (SQL-конкатенация, `shell=True`, `eval`/`exec`, `pickle`/`yaml.load`,
   `|safe`/`autoescape=False`/`render_template_string`, `innerHTML`, открытый редирект,
   `verify=False`, небезопасные cookie, debug Flask, `0.0.0.0`, CORS `*`, `alg=none`,
-  токены в `localStorage`, слабая криптография), 8 шаблонов секретов + эвристика
+  токены в `localStorage`, слабая криптография), 7 шаблонов секретов + эвристика
   по имени переменной с порогом энтропии, проверка `.env`/ключей/дампов, `.gitignore`,
   `MAX_CONTENT_LENGTH`, заголовков в приложении, закрепления зависимостей, действий CI
   по полному SHA, базовых директив nginx. **Значения секретов в отчёт не попадают**
@@ -141,6 +144,8 @@ python -m unittest discover -s tests -v
 ```
 
 Тесты поднимают локальные HTTP-серверы на `127.0.0.1` и не обращаются во внешнюю сеть.
+В GitHub Actions тесты запускаются на Python 3.9, 3.12 и 3.14
+(`.github/workflows/tests.yml`), действия закреплены по полному SHA.
 
 Основа чек-листа — международный опыт:
 
@@ -213,9 +218,9 @@ pwsh -File "<путь-к-каркасу>\tools\bootstrap.ps1" -Project "<пут�
 
 - Шаблоны (`templates/`), служебные материалы, код сервиса (`checker/`, `tests/`) —
   Apache License 2.0, см. [`LICENSE`](LICENSE).
-- Текстовая документация (`CHECKLIST.md`, `REFERENCES.md`, `README.md`, `SECURITY.md`,
-  `NOTICE`) — Creative Commons Attribution 4.0 International (CC BY 4.0),
-  см. [`LICENSE-TEXT`](LICENSE-TEXT) и [`NOTICE`](NOTICE).
+- Текстовая документация (`CHECKLIST.md`, `REFERENCES.md`, `README.md`, `SECURITY.md`) —
+  Creative Commons Attribution 4.0 International (CC BY 4.0), см. [`LICENSE-TEXT`](LICENSE-TEXT).
+  Файл [`NOTICE`](NOTICE) — атрибуционный файл репозитория (Apache-2.0), см. [`LICENSE`](LICENSE).
 
 Атрибуция при переиспользовании: `SaaS Web Security Checklist, Andrey M. Tentyukov,
 https://github.com/andykomi/saas-web-security-checklist, CC BY 4.0` (для текста) или

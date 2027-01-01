@@ -7,17 +7,17 @@ Copyright (c) 2026 Andrey M. Tentyukov
 ORCID: https://orcid.org/0009-0000-5513-7969
 Репозиторий: https://github.com/andykomi/saas-web-security-checklist
 
-Файлы CHECKLIST.md, REFERENCES.md, README.md, SECURITY.md, NOTICE и иные текстовые
-материалы проекта (кроме шаблонов в каталоге templates/) распространяются по лицензии
-Creative Commons Attribution 4.0 International (CC BY 4.0).
+Файлы CHECKLIST.md, REFERENCES.md, README.md, SECURITY.md и иные текстовые материалы
+проекта (кроме шаблонов в каталоге templates/, кода и атрибуционного файла NOTICE)
+распространяются по лицензии Creative Commons Attribution 4.0 International (CC BY 4.0).
 
 Полный текст лицензии CC BY 4.0:
   https://creativecommons.org/licenses/by/4.0/legalcode
 Русскоязычный текст:
   https://creativecommons.org/licenses/by/4.0/legalcode.ru
 
-Шаблоны в каталоге templates/ и служебные материалы (если появится код)
-распространяются по Apache License 2.0 — см. LICENSE.
+Шаблоны в каталоге templates/, код сервиса (checker/, tests/), служебные материалы
+и атрибуционный файл NOTICE распространяются по Apache License 2.0 — см. LICENSE.
 
 Атрибуция при переиспользовании текста:
   SaaS Web Security Checklist, Andrey M. Tentyukov,

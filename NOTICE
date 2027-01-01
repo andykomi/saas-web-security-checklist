@@ -6,10 +6,10 @@ Owner and lead contributor: Andrey M. Tentyukov
 AI assistant tools were used for drafting documentation under human supervision;
 AI is not a contributor.
 
-Licensed under the Apache License, Version 2.0 (see LICENSE) for templates and
-repository materials; text documentation (CHECKLIST.md, README.md, SECURITY.md,
-NOTICE) is licensed under Creative Commons Attribution 4.0 International
-(CC BY 4.0) — see LICENSE-TEXT.
+Licensed under the Apache License, Version 2.0 (see LICENSE) for templates, the
+checker/ service code, tests, repository materials and this NOTICE file; text
+documentation (CHECKLIST.md, REFERENCES.md, README.md, SECURITY.md) is licensed
+under Creative Commons Attribution 4.0 International (CC BY 4.0) — see LICENSE-TEXT.
 
 Disclaimers:
 - This project is a practical web security baseline. It is not legal advice,
