@@ -66,13 +66,22 @@ def _sorted_findings(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+LEVEL_BADGES = {"MVP": "`[MVP]`", "Growth": "`[Growth]`"}
+
+
+def _level_badge(level: Any) -> str:
+    return LEVEL_BADGES.get(level if isinstance(level, str) else "", "")
+
+
 def _item_line(check: dict[str, Any]) -> str:
     item_id = check.get("item_id")
     item_text = check.get("item_text")
+    badge = _level_badge(check.get("item_level"))
+    prefix = f"{badge} " if badge else ""
     if item_id and item_text:
-        return f"{_clean(item_id)} — {_clean(item_text, limit=500)}"
+        return f"{prefix}{_clean(item_id)} — {_clean(item_text, limit=500)}"
     if item_id:
-        return _clean(item_id)
+        return f"{prefix}{_clean(item_id)}"
     return "пункт не сопоставлен (проверить вручную)"
 
 
@@ -138,9 +147,15 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
     out(f"| Ошибок выполнения проверок | {_clean(summary.get('error', 0))} |")
     pass_rate = summary.get("pass_rate_pct")
     out(
-        "| Доля пройденных среди автоматически оценённых | "
+        "| Доля пройденных среди автоматически оценённых (без `[Growth]`) | "
         + (f"{_clean(pass_rate)}% |" if pass_rate is not None else "н/д |")
     )
+    pass_rate_all = summary.get("pass_rate_all_pct")
+    if pass_rate_all is not None:
+        out(
+            "| Доля пройденных по всем автоматическим проверкам (включая `[Growth]`) | "
+            f"{_clean(pass_rate_all)}% |"
+        )
     out("")
     by_sev = summary.get("by_severity", {})
     if any(by_sev.get(s, 0) for s in SEVERITY_ORDER):
@@ -148,7 +163,25 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
             f"{SEVERITY_LABELS[s]} — {by_sev.get(s, 0)}" for s in SEVERITY_ORDER
         ) + ".")
         out("")
-    out("Показатель «доля пройденных» относится только к автоматическим проверкам и не является оценкой безопасности сайта.")
+    by_level = summary.get("by_level") or {}
+    level_parts: list[str] = []
+    for key, label in (("MVP", "[MVP]"), ("Growth", "[Growth]")):
+        block = by_level.get(key)
+        if not block or not block.get("total"):
+            continue
+        rate = block.get("pass_rate_pct")
+        level_parts.append(
+            f"`{label}` — проверок {_clean(block.get('total', 0))}, "
+            f"пройдено {_clean(block.get('pass', 0))}, "
+            f"доля {_clean(rate) if rate is not None else 'н/д'}%"
+        )
+    if level_parts:
+        out("По уровням: " + "; ".join(level_parts) + ".")
+        out("")
+    out(
+        "Показатель «доля пройденных» относится только к автоматическим проверкам, "
+        "не учитывает пункты `[Growth]` и не является оценкой безопасности сайта."
+    )
     out("")
 
     # --- Покрытие чек-листа ---
@@ -163,6 +196,20 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
     out(
         f"- Пунктов, оставшихся для ручной проверки: **{_clean(coverage.get('manual_items_remaining', 0))}**."
     )
+    levels_coverage = coverage.get("levels") or {}
+    level_parts = []
+    for key, label in (("MVP", "[MVP]"), ("Growth", "[Growth]")):
+        stats = levels_coverage.get(key)
+        if not stats or not stats.get("items_total"):
+            continue
+        level_parts.append(
+            f"`{label}` — сопоставлено {_clean(stats.get('items_referenced', 0))} "
+            f"из {_clean(stats.get('items_total', 0))} "
+            f"({_clean(stats.get('items_covered_pct', 0))}%), "
+            f"вручную осталось {_clean(stats.get('manual_items_remaining', 0))}"
+        )
+    if level_parts:
+        out("- По уровням: " + "; ".join(level_parts) + ".")
     out(
         f"- Разделов с автоматическими результатами: **{_clean(coverage.get('sections_automated_count', 0))}** "
         f"из {_clean(coverage.get('sections_total', checklist.get('sections', 0)))}."
@@ -246,7 +293,10 @@ def build_markdown(result: dict[str, Any], *, report_id: str | None = None) -> s
         for check in manual:
             item = ""
             if check.get("item_id"):
+                badge = _level_badge(check.get("item_level"))
                 item = f" [{_clean(check.get('item_id'))}]"
+                if badge:
+                    item = f" {badge}{item}"
             line = f"- {_code(check.get('id', ''))}{item} — {_clean(check.get('title', ''))}"
             if check.get("evidence"):
                 line += f": {_clean(check.get('evidence'))}"

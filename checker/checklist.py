@@ -11,14 +11,18 @@ from .config import CHECKLIST_PATH
 
 _SECTION_RE = re.compile(r"^##\s+(\d+)\.\s+(.+?)\s*$")
 _ITEM_RE = re.compile(r"^-\s+\[ \]\s+(.*)$")
+_LEVEL_RE = re.compile(r"^\[(MVP|Growth)\]\s+(.*)$")
 _VERSION_RE = re.compile(r"^-\s+Версия:\s*([0-9A-Za-z._-]+)\s*$")
 _DATE_RE = re.compile(r"^-\s+Дата:\s*(.+?)\s*$")
+
+LEVELS = ("MVP", "Growth")
 
 
 @dataclass
 class ChecklistItem:
     id: str
     text: str
+    level: str | None = None
 
 
 @dataclass
@@ -89,9 +93,18 @@ class Checklist:
         for section, parts in raw_items:
             idx = counters.get(section.number, 0) + 1
             counters[section.number] = idx
+            raw_text = " ".join(parts).strip()
+            level_match = _LEVEL_RE.match(raw_text)
+            if level_match:
+                level = level_match.group(1)
+                text = level_match.group(2).strip()
+            else:
+                level = None
+                text = raw_text
             item = ChecklistItem(
                 id=f"S{section.number}-I{idx:02d}",
-                text=" ".join(parts).strip(),
+                text=text,
+                level=level,
             )
             section.items.append(item)
             result._items[item.id] = item
@@ -121,21 +134,37 @@ class Checklist:
                 return item
         return None
 
+    def level_counts(self) -> dict[str, int]:
+        counts = {level: 0 for level in LEVELS}
+        counts["unlabeled"] = 0
+        for section in self.sections:
+            for item in section.items:
+                counts[item.level if item.level in LEVELS else "unlabeled"] += 1
+        return counts
+
     def summary(self) -> dict[str, Any]:
         return {
             "version": self.version,
             "date": self.date,
             "sections": len(self.sections),
             "items": self.total_items,
+            "levels": self.level_counts(),
             "source": self.path.name,
         }
 
     def sections_meta(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "number": s.number,
-                "title": s.title,
-                "items": len(s.items),
-            }
-            for s in self.sections
-        ]
+        result: list[dict[str, Any]] = []
+        for section in self.sections:
+            levels = {level: 0 for level in LEVELS}
+            levels["unlabeled"] = 0
+            for item in section.items:
+                levels[item.level if item.level in LEVELS else "unlabeled"] += 1
+            result.append(
+                {
+                    "number": section.number,
+                    "title": section.title,
+                    "items": len(section.items),
+                    "levels": levels,
+                }
+            )
+        return result
