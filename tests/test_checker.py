@@ -178,6 +178,19 @@ class TestChecklist(unittest.TestCase):
         self.assertEqual(summary["items"], 276)
         self.assertEqual(len(checklist.sections_meta()), 23)
 
+    def test_checklist_items_have_levels(self):
+        checklist = Checklist.load()
+        items = [item for section in checklist.sections for item in section.items]
+        self.assertEqual(len(items), 276)
+        for item in items:
+            with self.subTest(item=item.id):
+                self.assertTrue(
+                    item.text.startswith("[MVP] ") or item.text.startswith("[Growth] "),
+                    item.text[:40],
+                )
+        growth = sum(item.text.startswith("[Growth] ") for item in items)
+        self.assertEqual(growth, 70)
+
 
 class TestWebPolicy(unittest.TestCase):
     def test_csp_strict_passes(self):

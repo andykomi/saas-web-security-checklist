@@ -19,7 +19,7 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 
 | Файл | Назначение |
 |---|---|
-| [`CHECKLIST.md`](CHECKLIST.md) | Чек-лист: 23 раздела от модели угроз и надёжности до международных рамок и связи с ГОСТ Р 56939-2024 |
+| [`CHECKLIST.md`](CHECKLIST.md) | Чек-лист: 23 раздела и 276 пунктов с уровнями `[MVP]`/`[Growth]` от модели угроз и надёжности до международных рамок и связи с ГОСТ Р 56939-2024 |
 | [`REFERENCES.md`](REFERENCES.md) | Международные источники: OWASP, NIST, CIS, ISO/IEC 27001, PCI DSS, GDPR/CCPA, Google SRE, SLSA и др. |
 | [`templates/EXTERNAL-SCAN-RECORD.md`](templates/EXTERNAL-SCAN-RECORD.md) | Шаблон фиксации внешнего скана периметра |
 | [`templates/FINDINGS-REGISTER.md`](templates/FINDINGS-REGISTER.md) | Реестр находок и принятых рисков |
