@@ -380,7 +380,7 @@ def hsts_analysis(headers: Headers, is_https: bool) -> dict[str, Any]:
             "status": "warn",
             "severity": "medium",
             "evidence": f"HSTS max-age={max_age} (меньше года); {flags}.",
-            "recommendation": "Довести max-age до 31536000 (чек-лист S11-I12).",
+            "recommendation": "Довести max-age до 31536000 (чек-лист S11-I14).",
         }
     return {
         "status": "pass",
