@@ -168,14 +168,14 @@ def checks_by_id(checks):
 class TestChecklist(unittest.TestCase):
     def test_checklist_parsed(self):
         checklist = Checklist.load()
-        self.assertEqual(checklist.version, "1.1.0")
+        self.assertEqual(checklist.version, "1.2.0")
         self.assertEqual(len(checklist.sections), 23)
-        self.assertEqual(checklist.total_items, 260)
+        self.assertEqual(checklist.total_items, 276)
         self.assertEqual(checklist.find_item(4, "f-строки и конкатенация").id, "S4-I01")
         self.assertEqual(checklist.find_item(14, "Чувствительные пути").id, "S14-I05")
         self.assertIsNone(checklist.find_item(14, "нет такого пункта"))
         summary = checklist.summary()
-        self.assertEqual(summary["items"], 260)
+        self.assertEqual(summary["items"], 276)
         self.assertEqual(len(checklist.sections_meta()), 23)
 
 
@@ -796,7 +796,7 @@ class TestWebChecksIntegration(unittest.TestCase):
         self.assertEqual(by_id["DNS-SPF-001"]["status"], "manual")
         self.assertEqual(by_id["DNS-DNSSEC-001"]["status"], "manual")
         # Точные пункты чек-листа для HSTS и нестандартных статусов
-        self.assertEqual(by_id["WEB-HDR-HSTS-001"]["item_id"], "S11-I12")
+        self.assertEqual(by_id["WEB-HDR-HSTS-001"]["item_id"], "S11-I14")
         for check in checks:
             self.assertIsNotNone(self.checklist.get_item(check["item_id"]), check)
             self.assertTrue(check["item_id"].startswith(f"S{check['section']}-"), check["id"])
@@ -938,7 +938,7 @@ class TestWebChecksIntegration(unittest.TestCase):
         self.assertEqual(status_check["item_id"], "S16-I05")
 
     def test_make_check_item_id_priority(self):
-        item = self.checklist.get_item("S11-I20")
+        item = self.checklist.get_item("S11-I01")
         self.assertIsNotNone(item)
         check = make_check(
             checklist=self.checklist,
@@ -947,9 +947,9 @@ class TestWebChecksIntegration(unittest.TestCase):
             title="TLS 1.3",
             status="pass",
             item_hint="HTTPS обязателен",
-            item_id="S11-I20",
+            item_id="S11-I01",
         )
-        self.assertEqual(check["item_id"], "S11-I20")
+        self.assertEqual(check["item_id"], "S11-I01")
         self.assertEqual(check["item_text"], item.text)
 
     def test_sensitive_paths_partial_errors_are_error(self):
@@ -1219,14 +1219,14 @@ class TestWebChecksIntegration(unittest.TestCase):
         self.assertNotIn("supersecrettoken", json.dumps(result["target"]))
         self.assertFalse(result["options"]["active_checks"])
         self.assertFalse(result["source"]["provided"])
-        self.assertEqual(result["checklist"]["items"], 260)
+        self.assertEqual(result["checklist"]["items"], 276)
         self.assertEqual(result["summary"]["total"], len(result["checks"]))
         self.assertEqual(
             result["summary"]["total"],
             sum(result["summary"][k] for k in ("pass", "fail", "warn", "manual", "error")),
         )
         coverage = result["coverage"]
-        self.assertEqual(coverage["items_total"], 260)
+        self.assertEqual(coverage["items_total"], 276)
         self.assertGreater(coverage["items_referenced"], 0)
         self.assertGreater(coverage["items_automated"], 0)
         self.assertEqual(coverage["sections_total"], 23)
@@ -1244,7 +1244,7 @@ class TestWebChecksIntegration(unittest.TestCase):
                 self.assertTrue(check["item_id"].startswith(f"S{check['section']}-"), check["id"])
                 seen_item_ids.add(check["item_id"])
         self.assertEqual(coverage["items_referenced"], len(seen_item_ids))
-        self.assertEqual(coverage["manual_items_remaining"], 260 - len(seen_item_ids))
+        self.assertEqual(coverage["manual_items_remaining"], 276 - len(seen_item_ids))
         self.assertIn("не является сертификацией", result["disclaimer"])
 
     def test_engine_with_source(self):
@@ -1434,9 +1434,9 @@ class TestReport(unittest.TestCase):
             "target": {"url": "https://example.com/", "host": "example.com", "active_checks": False, "authorized": False},
             "source": {"provided": False},
             "options": {"timeout_seconds": 8.0, "active_checks": False, "authorized": False, "source_provided": False},
-            "checklist": {"version": "1.1.0", "sections": 23, "items": 260},
+            "checklist": {"version": "1.2.0", "sections": 23, "items": 276},
             "summary": {"total": 4, "pass": 1, "fail": 1, "warn": 0, "manual": 1, "error": 1, "pass_rate_pct": 50.0, "by_severity": {"high": 1}},
-            "coverage": {"items_total": 260, "items_referenced": 3, "items_automated": 2, "items_covered_pct": 1.2, "manual_items_remaining": 257, "sections_total": 23, "sections_with_automated_results": [5, 11], "sections_automated_count": 2, "sections_manual_only": [1, 2], "sections_manual_only_count": 2},
+            "coverage": {"items_total": 276, "items_referenced": 3, "items_automated": 2, "items_covered_pct": 1.2, "manual_items_remaining": 273, "sections_total": 23, "sections_with_automated_results": [5, 11], "sections_automated_count": 2, "sections_manual_only": [1, 2], "sections_manual_only_count": 2},
             "disclaimer": "Не является сертификацией.",
             "checks": [
                 {
@@ -1568,7 +1568,7 @@ class TestStore(unittest.TestCase):
         meta = self.store.get_audit(audit_id)
         self.assertEqual(meta["status"], "running")
         self.assertEqual(meta["progress"], 42)
-        result = {"summary": {"total": 1, "fail": 0}, "coverage": {"items_total": 260}, "duration_ms": 12}
+        result = {"summary": {"total": 1, "fail": 0}, "coverage": {"items_total": 276}, "duration_ms": 12}
         self.store.complete(audit_id, result)
         meta = self.store.get_audit(audit_id)
         self.assertEqual(meta["status"], "done")
@@ -1665,7 +1665,7 @@ class TestWebApp(unittest.TestCase):
         self.assertNotIn("<script>", index_html.replace('<script src="/static/app.js" defer></script>', ""))
         meta = self.client.get("/api/meta").get_json()
         self.assertEqual(meta["tool"]["version"], __version__)
-        self.assertEqual(meta["checklist"]["items"], 260)
+        self.assertEqual(meta["checklist"]["items"], 276)
         self.assertEqual(meta["checklist"]["sections"], 23)
         self.assertEqual(meta["limits"]["timeout_min"], 3.0)
         self.assertEqual(meta["limits"]["timeout_max"], 30.0)
@@ -1959,11 +1959,11 @@ class TestCLI(unittest.TestCase):
         result = self._run("checklist", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
-        self.assertEqual(data["summary"]["version"], "1.1.0")
+        self.assertEqual(data["summary"]["version"], "1.2.0")
         self.assertEqual(len(data["sections"]), 23)
         result = self._run("checklist")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("SaaS Web Security Checklist v1.1.0", result.stdout)
+        self.assertIn("SaaS Web Security Checklist v1.2.0", result.stdout)
 
     def test_active_without_authorization_rejected(self):
         result = self._run("audit", "--url", self.good_url, "--active", "--no-save")

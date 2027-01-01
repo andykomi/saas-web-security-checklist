@@ -1982,7 +1982,7 @@ def run_web_checks(
                     severity="low",
                     evidence=tls13_evidence,
                     recommendation=tls13_recommendation,
-                    item_id="S11-I20",
+                    item_id="S11-I01",
                 )
             ]
         )
@@ -2092,7 +2092,7 @@ def run_web_checks(
                 severity=hsts.get("severity", "high"),
                 evidence=hsts["evidence"],
                 recommendation=hsts.get("recommendation", ""),
-                item_id="S11-I12",
+                item_id="S11-I14",
             )
         ]
     )
