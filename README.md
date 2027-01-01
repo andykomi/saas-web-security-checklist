@@ -28,7 +28,7 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 | [`templates/RELIABILITY-REVIEW.md`](templates/RELIABILITY-REVIEW.md) | Обзор надёжности: SLI/SLO, отказы, бэкапы, RTO/RPO, учения |
 | [`SECURITY.md`](SECURITY.md) | Как сообщить о проблеме в чек-листе, шаблонах или сервисе `checker/` |
 | [`checker/`](checker/) | Локальный сервис проверки сайта по чек-листу (Flask + SQLite + CLI) |
-| [`requirements.txt`](requirements.txt) | Зависимость сервиса: Flask (закреплена точная версия; нужен Python 3.9+) |
+| [`requirements.txt`](requirements.txt) | Зависимость сервиса: Flask (закреплена точная версия; нужен Python 3.10+) |
 | [`tests/`](tests/) | Автотесты сервиса (stdlib `unittest`, без внешней сети) |
 | [`LICENSE`](LICENSE), [`LICENSE-TEXT`](LICENSE-TEXT) | Apache-2.0 для шаблонов и материалов; CC BY 4.0 для текста |
 | [`NOTICE`](NOTICE) | Атрибуция и оговорки |
@@ -41,8 +41,8 @@ Python/Flask (WSGI: waitress/gunicorn) + SQLite/PostgreSQL + nginx + HTTPS.
 сервис предлагает варианты исправления, а для ручных пунктов объясняет, почему проверка
 не выполнена автоматически, и предлагает способы её автоматизировать. Сервис работает
 только на этом компьютере (по умолчанию `127.0.0.1`), отчёты и база аудитов лежат
-в `checker_data/` и в публичный репозиторий не коммитятся. Требуется Python 3.9 или новее
-(нижняя граница задана требованием Flask 3.1.3).
+в `checker_data/` и в публичный репозиторий не коммитятся. Требуется Python 3.10 или
+новее: код использует объединения типов `X | Y`, которые вычисляются при импорте.
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -144,7 +144,7 @@ python -m unittest discover -s tests -v
 ```
 
 Тесты поднимают локальные HTTP-серверы на `127.0.0.1` и не обращаются во внешнюю сеть.
-В GitHub Actions тесты запускаются на Python 3.9, 3.12 и 3.14
+В GitHub Actions тесты запускаются на Python 3.10, 3.12 и 3.14
 (`.github/workflows/tests.yml`), действия закреплены по полному SHA.
 
 Основа чек-листа — международный опыт:
