@@ -17,12 +17,13 @@
 | [OWASP SAMM](https://owasp.org/www-project-samm/) | Модель зрелости процессов безопасной разработки | 15, 23 |
 | [CWE Top 25](https://cwe.mitre.org/top25/) | Наиболее распространённые и опасные слабости ПО | 4–9 |
 | [CVSS v4.0](https://www.first.org/cvss/v4-0/) | Оценка серьёзности уязвимостей для приоритизации | 15 |
+| [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) (OAuth 2.0 Security Best Current Practice) | Текущие требования к OAuth 2.0: PKCE, отзыв токенов | 9 |
 
 ## 2. Идентификация, архитектура и инфраструктура
 
 | Источник | Что даёт | Разделы чек-листа |
 |---|---|---|
-| [NIST SP 800-63B (Digital Identity Guidelines)](https://pages.nist.gov/800-63-4/) | Современные требования к паролям, MFA, аутентификаторам | 2 |
+| [NIST SP 800-63B-4 (Digital Identity Guidelines)](https://pages.nist.gov/800-63-4/) | Современные требования к паролям, MFA, аутентификаторам | 2 |
 | [NIST SP 800-207 (Zero Trust Architecture)](https://csrc.nist.gov/pubs/sp/800/207/final) | Принципы «не доверять по умолчанию», сегментация, сервис-сервис аутентификация | 3, 11 |
 | [NIST SP 800-53 Rev. 5](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) | Каталог мер контроля безопасности и приватности | 1–23 |
 | [CIS Controls v8.1](https://www.cisecurity.org/controls) | Приоритизированные меры кибергигиены (IG1–IG3) | 11, 15, 23 |
@@ -51,7 +52,7 @@
 | ISO/IEC 27035 | Управление инцидентами информационной безопасности | 20 |
 | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [EPSS](https://www.epss.io/) | Приоритизация уязвимостей по реальной эксплуатации и вероятности | 15 |
 | [MITRE ATT&CK](https://attack.mitre.org/) | Тактики и техники атак для модели угроз и обнаружения | 1, 20 |
-| [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116) | Файл `security.txt` и политика раскрытия уязвимостей | 11, 14 |
+| [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116) | Файл `security.txt` и политика раскрытия уязвимостей | 11 |
 | [NIST CSF 2.0](https://www.nist.gov/cyberframework) | Функции Govern, Identify, Protect, Detect, Respond, Recover | 1–23 |
 | [NIST Privacy Framework](https://www.nist.gov/privacy-framework) | Управление рисками приватности | 21 |
 
@@ -66,6 +67,7 @@
 | [RFC 8461](https://www.rfc-editor.org/rfc/rfc8461) (MTA-STS) | Защита SMTP-доставки | 12 |
 | [RFC 8460](https://www.rfc-editor.org/rfc/rfc8460) (TLS-RPT) | Отчёты о TLS-доставке почты | 12 |
 | RFC 7208 (SPF), RFC 6376 (DKIM), RFC 7489 (DMARC) | Аутентификация почтового домена | 12, 14 |
+| [RFC 7505](https://www.rfc-editor.org/rfc/rfc7505) (Null MX) | Домен, не принимающий и не отправляющий почту | 12 |
 
 ## 6. Приватность, платежи и правовые рамки
 
@@ -78,7 +80,7 @@
 | [PCI DSS v4.0.1](https://www.pcisecuritystandards.org/standards/pci-dss/) | Безопасность платёжных данных, минимизация области | 8, 21 |
 | ISO/IEC 27701 | Расширение системы менеджмента для приватности | 21, 23 |
 | AICPA SOC 2 (Trust Services Criteria) | Критерии для отчётов об услугах (Security, Availability, Confidentiality, Privacy, Processing Integrity) | 23 |
-| Законодательство РФ (152-ФЗ, 149-ФЗ, 168-ФЗ и др.) | Российские требования; проверять с юристом | 13 |
+| Законодательство РФ (152-ФЗ, 156-ФЗ, 149-ФЗ, 168-ФЗ, 54-ФЗ и др.) | Российские требования; проверять с юристом | 13 |
 
 ## 7. Искусственный интеллект (если используется)
 

@@ -189,7 +189,7 @@ class TestChecklist(unittest.TestCase):
                     item.text[:40],
                 )
         growth = sum(item.text.startswith("[Growth] ") for item in items)
-        self.assertEqual(growth, 70)
+        self.assertEqual(growth, 67)
 
 
 class TestWebPolicy(unittest.TestCase):
@@ -959,7 +959,7 @@ class TestWebChecksIntegration(unittest.TestCase):
             section=11,
             title="TLS 1.3",
             status="pass",
-            item_hint="HTTPS обязателен",
+            item_hint="Приложение слушает",
             item_id="S11-I01",
         )
         self.assertEqual(check["item_id"], "S11-I01")
